@@ -414,4 +414,81 @@ void describe("DynamicIngressCard", () => {
       clearIngressCookie();
     });
   });
+
+  void it("ignores pending validate_session if hass switches users mid-flight", async () => {
+    const {promise: gate, resolve: releaseValidation} =
+      Promise.withResolvers<undefined>();
+    const {card, refreshSession} = createTestCard();
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        return gate.then(() => null);
+      }
+      return Promise.resolve({session: "session-user-a"});
+    }, "user-a");
+    await delay(0);
+
+    // Start refresh for user-a, then switch hass to user-b before validation resolves
+    const pendingRefresh = refreshSession();
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      return Promise.resolve({session: "session-user-b"});
+    }, "user-b");
+
+    releaseValidation(undefined);
+    const staleResult = await pendingRefresh;
+    assert.equal(staleResult, null);
+    await delay(0);
+
+    const stored = sessionStorage.getItem("ingress_session");
+    assert.ok(stored);
+    assert.deepEqual(JSON.parse(stored), {
+      session: "session-user-b",
+      userId: "user-b",
+    });
+    card.disconnectedCallback();
+  });
+
+  void it("does not reuse session across account switch on direct ingress URLs", async () => {
+    const callsUserB: Record<string, unknown>[] = [];
+    const cardA = createTestCard();
+    cardA.card.setConfig({
+      type: "custom:ingress-card",
+      url: "/api/hassio_ingress/direct123",
+    });
+    cardA.card.hass = createMockHass(
+      () => Promise.resolve({session: "direct-user-a"}),
+      "user-a",
+    );
+    await delay(0);
+    cardA.card.disconnectedCallback();
+
+    const cardB = createTestCard();
+    cardB.card.setConfig({
+      type: "custom:ingress-card",
+      url: "/api/hassio_ingress/direct123",
+    });
+    cardB.card.hass = createMockHass((params) => {
+      callsUserB.push(params);
+      return Promise.resolve({session: "direct-user-b"});
+    }, "user-b");
+    await delay(0);
+    cardB.card.disconnectedCallback();
+
+    assert.deepEqual(callsUserB, [
+      {endpoint: "/ingress/session", method: "post", type: "supervisor/api"},
+    ]);
+  });
 });

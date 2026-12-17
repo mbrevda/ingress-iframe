@@ -298,7 +298,18 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public set hass(hass: HomeAssistant) {
+    const prevUserId = this._hass?.user?.id ?? null;
+    const nextUserId = hass?.user?.id ?? null;
+    const userChanged = prevUserId !== nextUserId;
     this._hass = hass;
+    if (userChanged) {
+      this._ingressSession = null;
+      this._ingressSessionUserId = null;
+      if (this._initialized && hass && this._config) {
+        this._init(hass);
+        return;
+      }
+    }
     if (!this._initialized && hass && this._config) {
       this._initialized = true;
       this._init(hass);
@@ -387,7 +398,7 @@ class DynamicIngressCard extends BaseElement {
     }
 
     if (resp?.session) {
-      this._saveSession(resp.session, hass);
+      if (!this._saveSession(resp.session, hass)) return null;
       return resp.session;
     }
     return null;
@@ -408,18 +419,26 @@ class DynamicIngressCard extends BaseElement {
     return getStoredSession(ownerId);
   }
 
-  private _saveSession(session: string, hass: HomeAssistant): void {
+  private _saveSession(session: string, hass: HomeAssistant): boolean {
     const ownerId = hass.user?.id ?? null;
+    if (
+      (this._hass && this._hass !== hass) ||
+      (this._hass && (this._hass.user?.id ?? null) !== ownerId)
+    ) {
+      return false;
+    }
     this._ingressSession = session;
     this._ingressSessionUserId = ownerId;
     storeSession(session, ownerId);
     setIngressCookie(session);
+    return true;
   }
 
   private async _ensureIngressSession(
     slug: string,
     hass: HomeAssistant,
   ): Promise<string | null> {
+    const ownerId = hass.user?.id ?? null;
     const existingSession = this._getCachedSession(hass);
     if (existingSession) {
       try {
@@ -427,6 +446,9 @@ class DynamicIngressCard extends BaseElement {
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
+        if (this._hass !== hass || (this._hass?.user?.id ?? null) !== ownerId) {
+          return null;
+        }
         this._saveSession(existingSession, hass);
         return existingSession;
       } catch {
@@ -438,16 +460,21 @@ class DynamicIngressCard extends BaseElement {
   }
 
   private async _refreshIngressSession(): Promise<string | null> {
-    if (!this._hass) return null;
+    const hassRef = this._hass;
+    if (!hassRef) return null;
+    const ownerId = hassRef.user?.id ?? null;
+    const isStaleUser = (): boolean =>
+      this._hass !== hassRef || (this._hass?.user?.id ?? null) !== ownerId;
 
-    const existingSession = this._getCachedSession(this._hass);
+    const existingSession = this._getCachedSession(hassRef);
     if (existingSession) {
       try {
-        await this._hass.callWS({
+        await hassRef.callWS({
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
-        this._saveSession(existingSession, this._hass);
+        if (isStaleUser()) return null;
+        this._saveSession(existingSession, hassRef);
         return existingSession;
       } catch {
         this._ingressSession = null;
@@ -455,28 +482,37 @@ class DynamicIngressCard extends BaseElement {
       }
     }
 
+    if (isStaleUser()) return null;
+
     if (this._addonSlug) {
       try {
-        return await this._createIngressSession(this._addonSlug, this._hass);
+        const session = await this._createIngressSession(
+          this._addonSlug,
+          hassRef,
+        );
+        if (session) return session;
       } catch {
-        return null;
+        // Fall through to clear stale cookie
       }
+      if (!isStaleUser()) clearIngressCookie();
+      return null;
     }
 
     try {
-      const resp = await this._hass.callWS<{session?: string}>({
+      const resp = await hassRef.callWS<{session?: string}>({
         endpoint: "/ingress/session",
         method: "post",
         type: "supervisor/api",
       });
+      if (isStaleUser()) return null;
       if (resp?.session) {
-        this._saveSession(resp.session, this._hass);
+        this._saveSession(resp.session, hassRef);
         return resp.session;
       }
     } catch {
       // Non-fatal background refresh for direct ingress URLs
     }
-    clearIngressCookie();
+    if (!isStaleUser()) clearIngressCookie();
     return null;
   }
 
