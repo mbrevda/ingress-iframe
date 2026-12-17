@@ -14,7 +14,7 @@ type MockSupervisorHandle = {
   port: number;
   requests: RecordedRequest[];
   url: string;
-  validSessions: Set<string>;
+  validSessions: Map<string, string>;
 };
 
 const ADDON_SLUG = "5c53de3b_esphome";
@@ -306,10 +306,11 @@ function handleIngressProxy(
   req: IncomingMessage,
   res: ServerResponse,
   path: string,
-  validSessions: Set<string>,
+  validSessions: Map<string, string>,
 ): void {
   const sessionCookie = extractCookie(req.headers.cookie, "ingress_session");
-  if (!sessionCookie || !validSessions.has(sessionCookie)) {
+  const userId = sessionCookie ? validSessions.get(sessionCookie) : undefined;
+  if (!userId) {
     sendJson(res, 401, {message: "Invalid ingress session", result: "error"});
     return;
   }
@@ -320,7 +321,7 @@ function handleIngressProxy(
   sendHtml(
     res,
     200,
-    `<!doctype html><html><body><h1>${label}</h1></body></html>`,
+    `<!doctype html><html><body><h1>${label}</h1><p>${userId}</p></body></html>`,
   );
 }
 
@@ -328,7 +329,7 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   requests: RecordedRequest[],
-  validSessions: Set<string>,
+  validSessions: Map<string, string>,
   nextSessionId: () => string,
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
@@ -352,7 +353,7 @@ async function handleRequest(
         ? body.user_id
         : "anonymous";
     const session = `${nextSessionId()}-${userId}`;
-    validSessions.add(session);
+    validSessions.set(session, userId);
     sendJson(res, 200, {data: {session}, result: "ok"});
     return;
   }
@@ -392,7 +393,7 @@ async function startMockSupervisor(
   host = "127.0.0.1",
 ): Promise<MockSupervisorHandle> {
   const requests: RecordedRequest[] = [];
-  const validSessions = new Set<string>();
+  const validSessions = new Map<string, string>();
   let counter = 0;
   const nextSessionId = (): string => {
     counter += 1;

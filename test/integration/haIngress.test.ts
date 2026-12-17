@@ -402,6 +402,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
   let containerName = "";
   let adminTokens: TokenResponse;
   let userTokens: TokenResponse;
+  let nonAdminUserId = "";
   let anyFailure = false;
 
   before(async () => {
@@ -491,6 +492,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         },
       ],
     )) as [{user: {id: string}}];
+    nonAdminUserId = createdUser.user.id;
 
     await callWsCommands(HA_URL, adminTokens.access_token, [
       {
@@ -604,6 +606,112 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
     } catch (err) {
       anyFailure = true;
       throw err;
+    }
+  });
+
+  void it("switches ingress identity when switching accounts in the same browser tab", async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+
+      // Step 1: Log in as admin in this tab and load the add-on
+      await page.addInitScript(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+      await page.goto(`${HA_URL}/test-ingress/default`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.waitForFunction(
+        () => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          return Boolean(iframe?.contentDocument?.body?.textContent?.trim());
+        },
+        undefined,
+        {timeout: 15_000},
+      );
+
+      // Step 2: Switch to non-admin user in the SAME tab (same sessionStorage & cookie jar)
+      await page.evaluate(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: userTokens},
+      );
+      await page.reload({waitUntil: "domcontentloaded"});
+
+      const handle = await page.waitForFunction(
+        (expectedUserId: string) => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+          return body.includes(expectedUserId) ? body : null;
+        },
+        nonAdminUserId,
+        {timeout: 15_000},
+      );
+
+      const iframeBody = (await handle.jsonValue()) ?? "";
+      assert.ok(iframeBody.includes(nonAdminUserId));
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
     }
   });
 });
