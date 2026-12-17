@@ -14,11 +14,72 @@ type MockSupervisorHandle = {
   port: number;
   requests: RecordedRequest[];
   url: string;
+  validSessions: Set<string>;
 };
 
 const ADDON_SLUG = "5c53de3b_esphome";
+const ADMIN_ADDON_SLUG = "a0d7b954_admin_only";
 const INGRESS_TOKEN = "test-ingress-token";
-const INGRESS_SESSION = "mock-ingress-session-token";
+const ADMIN_INGRESS_TOKEN = "admin-ingress-token";
+
+function buildAddonInfo(slug: string, name: string, token: string): unknown {
+  return {
+    apparmor: "default",
+    arch: ["amd64"],
+    audio: false,
+    auth_api: false,
+    auto_update: false,
+    available: true,
+    boot: "auto",
+    changelog: false,
+    description: name,
+    devices: [],
+    devicetree: false,
+    docker_api: false,
+    documentation: false,
+    full_access: false,
+    gpio: false,
+    hassio_api: false,
+    homeassistant_api: false,
+    host_dbus: false,
+    host_ipc: false,
+    host_network: false,
+    host_pid: false,
+    host_uts: false,
+    hostname: slug.replaceAll("_", "-"),
+    icon: false,
+    ingress: true,
+    ingress_entry: `/api/hassio_ingress/${token}`,
+    ingress_panel: true,
+    ingress_port: 6052,
+    ingress_url: `/api/hassio_ingress/${token}/`,
+    ip_address: "172.30.33.1",
+    kernel_modules: false,
+    logo: false,
+    machine: [],
+    name,
+    network: {},
+    options: {},
+    ports: {},
+    privileged: [],
+    protected: true,
+    readme: false,
+    schema: [],
+    services_role: {},
+    slug,
+    stage: "stable",
+    state: "started",
+    translations: {},
+    uart: false,
+    url: null,
+    usb: false,
+    version: "2026.1.0",
+    version_latest: "2026.1.0",
+    video: false,
+    watchdog: false,
+    webui: null,
+  };
+}
 
 const GET_ROUTES: Record<string, unknown> = {
   "/addons": {
@@ -40,64 +101,35 @@ const GET_ROUTES: Record<string, unknown> = {
         version: "2026.1.0",
         version_latest: "2026.1.0",
       },
+      {
+        available: true,
+        build: false,
+        description: "Admin Only",
+        detached: false,
+        icon: false,
+        logo: false,
+        name: "Admin Only",
+        repository: "a0d7b954",
+        slug: ADMIN_ADDON_SLUG,
+        state: "started",
+        system_managed: false,
+        update_available: false,
+        url: null,
+        version: "2026.1.0",
+        version_latest: "2026.1.0",
+      },
     ],
   },
-  [`/addons/${ADDON_SLUG}/info`]: {
-    apparmor: "default",
-    arch: ["amd64"],
-    audio: false,
-    auth_api: false,
-    auto_update: false,
-    available: true,
-    boot: "auto",
-    changelog: false,
-    description: "ESPHome",
-    devices: [],
-    devicetree: false,
-    docker_api: false,
-    documentation: false,
-    full_access: false,
-    gpio: false,
-    hassio_api: false,
-    homeassistant_api: false,
-    host_dbus: false,
-    host_ipc: false,
-    host_network: false,
-    host_pid: false,
-    host_uts: false,
-    hostname: "5c53de3b-esphome",
-    icon: false,
-    ingress: true,
-    ingress_entry: `/api/hassio_ingress/${INGRESS_TOKEN}`,
-    ingress_panel: true,
-    ingress_port: 6052,
-    ingress_url: `/api/hassio_ingress/${INGRESS_TOKEN}/`,
-    ip_address: "172.30.33.1",
-    kernel_modules: false,
-    logo: false,
-    machine: [],
-    name: "ESPHome",
-    network: {},
-    options: {},
-    ports: {},
-    privileged: [],
-    protected: true,
-    readme: false,
-    schema: [],
-    services_role: {},
-    slug: ADDON_SLUG,
-    stage: "stable",
-    state: "started",
-    translations: {},
-    uart: false,
-    url: null,
-    usb: false,
-    version: "2026.1.0",
-    version_latest: "2026.1.0",
-    video: false,
-    watchdog: false,
-    webui: null,
-  },
+  [`/addons/${ADDON_SLUG}/info`]: buildAddonInfo(
+    ADDON_SLUG,
+    "ESPHome",
+    INGRESS_TOKEN,
+  ),
+  [`/addons/${ADMIN_ADDON_SLUG}/info`]: buildAddonInfo(
+    ADMIN_ADDON_SLUG,
+    "Admin Only",
+    ADMIN_INGRESS_TOKEN,
+  ),
   "/core/info": {
     arch: "amd64",
     audio_input: null,
@@ -115,6 +147,7 @@ const GET_ROUTES: Record<string, unknown> = {
     wait_boot: 600,
     watchdog: true,
   },
+  "/discovery": {discovery: []},
   "/host/info": {
     agent_version: "1.6.0",
     boot_timestamp: 1_700_000_000_000_000,
@@ -141,8 +174,15 @@ const GET_ROUTES: Record<string, unknown> = {
         icon: "mdi:chip",
         title: "ESPHome",
       },
+      [ADMIN_ADDON_SLUG]: {
+        admin: true,
+        enable: true,
+        icon: "mdi:shield",
+        title: "Admin Only",
+      },
     },
   },
+  "/mounts": {default_backup_mount: null, mounts: []},
   "/network/info": {
     docker: {
       address: "172.30.32.0/23",
@@ -170,7 +210,7 @@ const GET_ROUTES: Record<string, unknown> = {
   },
   "/store": {addons: [], repositories: []},
   "/supervisor/info": {
-    addons: [ADDON_SLUG],
+    addons: [ADDON_SLUG, ADMIN_ADDON_SLUG],
     addons_repositories: [],
     arch: "amd64",
     auto_update: true,
@@ -191,11 +231,6 @@ const GET_ROUTES: Record<string, unknown> = {
   "/supervisor/ping": {},
 };
 
-const POST_ROUTES: Record<string, unknown> = {
-  "/ingress/session": {session: INGRESS_SESSION},
-  "/ingress/validate_session": {},
-};
-
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -213,28 +248,120 @@ function sendHtml(res: ServerResponse, status: number, html: string): void {
   res.end(html);
 }
 
-function handleRequest(
+async function readJsonBody(
+  req: IncomingMessage,
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function extractCookie(
+  header: string | undefined,
+  name: string,
+): string | null {
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const [rawKey, ...rest] = part.trim().split("=");
+    if (rawKey === name) return rest.join("=");
+  }
+  return null;
+}
+
+function handleIngressProxy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  validSessions: Set<string>,
+): void {
+  const sessionCookie = extractCookie(req.headers.cookie, "ingress_session");
+  if (!sessionCookie || !validSessions.has(sessionCookie)) {
+    sendJson(res, 401, {message: "Invalid ingress session", result: "error"});
+    return;
+  }
+
+  const label = path.startsWith(`/ingress/${ADMIN_INGRESS_TOKEN}`)
+    ? "Mock Admin Only Ingress UI"
+    : "Mock ESPHome Ingress UI";
+  sendHtml(
+    res,
+    200,
+    `<!doctype html><html><body><h1>${label}</h1></body></html>`,
+  );
+}
+
+async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   requests: RecordedRequest[],
-): void {
+  validSessions: Set<string>,
+  nextSessionId: () => string,
+): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   const rawUrl = req.url ?? "/";
   const path = rawUrl.split("?")[0] ?? "/";
   requests.push({method, url: rawUrl});
 
-  if (path.startsWith(`/ingress/${INGRESS_TOKEN}`)) {
-    sendHtml(
-      res,
-      200,
-      "<!doctype html><html><body><h1>Mock ESPHome Ingress UI</h1></body></html>",
-    );
+  if (
+    path.startsWith(`/ingress/${INGRESS_TOKEN}`) ||
+    path.startsWith(`/ingress/${ADMIN_INGRESS_TOKEN}`)
+  ) {
+    req.resume();
+    handleIngressProxy(req, res, path, validSessions);
     return;
   }
 
-  const table = method === "POST" ? POST_ROUTES : GET_ROUTES;
-  const data = Object.hasOwn(table, path) ? table[path] : {};
-  sendJson(res, 200, {data, result: "ok"});
+  if (method === "POST" && path === "/ingress/session") {
+    const body = await readJsonBody(req);
+    const userId =
+      typeof body.user_id === "string" && body.user_id.length > 0
+        ? body.user_id
+        : "anonymous";
+    const session = `${nextSessionId()}-${userId}`;
+    validSessions.add(session);
+    sendJson(res, 200, {data: {session}, result: "ok"});
+    return;
+  }
+
+  if (method === "POST" && path === "/ingress/validate_session") {
+    const body = await readJsonBody(req);
+    const session = typeof body.session === "string" ? body.session : "";
+    if (!session || !validSessions.has(session)) {
+      sendJson(res, 401, {message: "Invalid session", result: "error"});
+      return;
+    }
+    sendJson(res, 200, {data: {}, result: "ok"});
+    return;
+  }
+
+  if (method === "POST" && path === "/supervisor/update") {
+    req.resume();
+    sendJson(res, 200, {data: {}, result: "ok"});
+    return;
+  }
+
+  if (method === "GET" && Object.hasOwn(GET_ROUTES, path)) {
+    req.resume();
+    sendJson(res, 200, {data: GET_ROUTES[path], result: "ok"});
+    return;
+  }
+
+  req.resume();
+  sendJson(res, 404, {
+    message: `Unmocked route: ${method} ${path}`,
+    result: "error",
+  });
 }
 
 async function startMockSupervisor(
@@ -242,9 +369,15 @@ async function startMockSupervisor(
   host = "127.0.0.1",
 ): Promise<MockSupervisorHandle> {
   const requests: RecordedRequest[] = [];
+  const validSessions = new Set<string>();
+  let counter = 0;
+  const nextSessionId = (): string => {
+    counter += 1;
+    return `mock-session-${counter}`;
+  };
+
   const server: Server = createServer((req, res) => {
-    req.resume();
-    handleRequest(req, res, requests);
+    void handleRequest(req, res, requests, validSessions, nextSessionId);
   });
 
   server.listen(port, host);
@@ -260,8 +393,15 @@ async function startMockSupervisor(
     port: actualPort,
     requests,
     url: `http://${host}:${actualPort}`,
+    validSessions,
   };
 }
 
-export {ADDON_SLUG, INGRESS_SESSION, INGRESS_TOKEN, startMockSupervisor};
+export {
+  ADDON_SLUG,
+  ADMIN_ADDON_SLUG,
+  ADMIN_INGRESS_TOKEN,
+  INGRESS_TOKEN,
+  startMockSupervisor,
+};
 export type {MockSupervisorHandle, RecordedRequest};

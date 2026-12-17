@@ -17,7 +17,7 @@ import {promisify} from "node:util";
 import {chromium} from "playwright";
 import {
   ADDON_SLUG,
-  INGRESS_SESSION,
+  ADMIN_ADDON_SLUG,
   INGRESS_TOKEN,
   type MockSupervisorHandle,
   startMockSupervisor,
@@ -47,19 +47,24 @@ const HA_URL = `http://127.0.0.1:${HA_PORT}`;
 
 async function waitForOnboarding(
   url: string,
-  deadline = Date.now() + 120_000,
+  deadline = Date.now() + 90_000,
+  lastReason = "unknown",
 ): Promise<void> {
+  let reason = lastReason;
   try {
     const res = await fetch(`${url}/api/onboarding`);
     if (res.ok) return;
-  } catch {
-    // Container still booting
+    reason = `HTTP ${res.status}`;
+  } catch (err) {
+    reason = err instanceof Error ? err.message : String(err);
   }
   if (Date.now() >= deadline) {
-    throw new Error("Home Assistant did not become ready within 120000ms");
+    throw new Error(
+      `Home Assistant did not become ready within 90000ms (${reason})`,
+    );
   }
   await delay(1000);
-  await waitForOnboarding(url, deadline);
+  await waitForOnboarding(url, deadline, reason);
 }
 
 async function exchangeAuthCode(
@@ -84,6 +89,12 @@ async function exchangeAuthCode(
   return (await res.json()) as TokenResponse;
 }
 
+async function assertOkResponse(res: Response, step: string): Promise<void> {
+  if (!res.ok) {
+    throw new Error(`${step} failed (${res.status}): ${await res.text()}`);
+  }
+}
+
 async function completeOnboarding(
   url: string,
   username: string,
@@ -100,11 +111,7 @@ async function completeOnboarding(
     headers: {"content-type": "application/json"},
     method: "POST",
   });
-  if (userRes.status !== 200) {
-    throw new Error(
-      `Onboarding user creation failed (${userRes.status}): ${await userRes.text()}`,
-    );
-  }
+  await assertOkResponse(userRes, "Onboarding user creation");
   const {auth_code: authCode} = (await userRes.json()) as {auth_code: string};
   const tokens = await exchangeAuthCode(url, authCode);
 
@@ -112,19 +119,28 @@ async function completeOnboarding(
     authorization: `Bearer ${tokens.access_token}`,
     "content-type": "application/json",
   };
-  await fetch(`${url}/api/onboarding/core_config`, {
-    headers: authHeaders,
-    method: "POST",
-  });
-  await fetch(`${url}/api/onboarding/analytics`, {
-    headers: authHeaders,
-    method: "POST",
-  });
-  await fetch(`${url}/api/onboarding/integration`, {
-    body: JSON.stringify({client_id: `${url}/`, redirect_uri: `${url}/`}),
-    headers: authHeaders,
-    method: "POST",
-  });
+  await assertOkResponse(
+    await fetch(`${url}/api/onboarding/core_config`, {
+      headers: authHeaders,
+      method: "POST",
+    }),
+    "Onboarding core_config",
+  );
+  await assertOkResponse(
+    await fetch(`${url}/api/onboarding/analytics`, {
+      headers: authHeaders,
+      method: "POST",
+    }),
+    "Onboarding analytics",
+  );
+  await assertOkResponse(
+    await fetch(`${url}/api/onboarding/integration`, {
+      body: JSON.stringify({client_id: `${url}/`, redirect_uri: `${url}/`}),
+      headers: authHeaders,
+      method: "POST",
+    }),
+    "Onboarding integration",
+  );
 
   return tokens;
 }
@@ -143,7 +159,7 @@ async function loginViaPassword(
     headers: {"content-type": "application/json"},
     method: "POST",
   });
-  assert.equal(startRes.status, 200);
+  await assertOkResponse(startRes, "Login flow start");
   const {flow_id: flowId} = (await startRes.json()) as {flow_id: string};
 
   const stepRes = await fetch(`${url}/auth/login_flow/${flowId}`, {
@@ -151,7 +167,7 @@ async function loginViaPassword(
     headers: {"content-type": "application/json"},
     method: "POST",
   });
-  assert.equal(stepRes.status, 200);
+  await assertOkResponse(stepRes, "Login flow submit");
   const stepData = (await stepRes.json()) as {result?: string; type: string};
   assert.equal(stepData.type, "create_entry");
   assert.ok(stepData.result);
@@ -163,17 +179,46 @@ async function callWsCommands(
   url: string,
   accessToken: string,
   commands: Record<string, unknown>[],
+  timeoutMs = 15_000,
 ): Promise<unknown[]> {
   const wsUrl = `${url.replace(/^http/, "ws")}/api/websocket`;
   const ws = new WebSocket(wsUrl);
   const {promise, reject, resolve} = Promise.withResolvers<unknown[]>();
 
+  let settled = false;
   let nextId = 1;
   let currentIndex = 0;
   const results: unknown[] = [];
 
+  const timer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      ws.close();
+      reject(new Error(`WebSocket commands timed out after ${timeoutMs}ms`));
+    }
+  }, timeoutMs);
+
+  const finish = (fn: () => void): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    fn();
+  };
+
   ws.addEventListener("error", () => {
-    reject(new Error("WebSocket connection failed"));
+    finish(() => {
+      reject(new Error("WebSocket connection failed"));
+    });
+  });
+
+  ws.addEventListener("close", (event) => {
+    finish(() => {
+      reject(
+        new Error(
+          `WebSocket closed before completing commands (code=${event.code})`,
+        ),
+      );
+    });
   });
 
   ws.addEventListener("message", (event) => {
@@ -183,14 +228,18 @@ async function callWsCommands(
       return;
     }
     if (msg.type === "auth_invalid") {
-      ws.close();
-      reject(new Error(`WebSocket auth invalid: ${JSON.stringify(msg)}`));
+      finish(() => {
+        ws.close();
+        reject(new Error(`WebSocket auth invalid: ${JSON.stringify(msg)}`));
+      });
       return;
     }
     if (msg.type === "auth_ok") {
       if (commands.length === 0) {
-        ws.close();
-        resolve(results);
+        finish(() => {
+          ws.close();
+          resolve(results);
+        });
         return;
       }
       ws.send(JSON.stringify({id: nextId, ...commands[currentIndex]}));
@@ -198,20 +247,24 @@ async function callWsCommands(
     }
     if (msg.type === "result") {
       if (!msg.success) {
-        ws.close();
-        reject(
-          new Error(
-            `WS command ${String(commands[currentIndex]?.type)} failed: ${JSON.stringify(msg.error)}`,
-          ),
-        );
+        finish(() => {
+          ws.close();
+          reject(
+            new Error(
+              `WS command ${String(commands[currentIndex]?.type)} failed: ${JSON.stringify(msg.error)}`,
+            ),
+          );
+        });
         return;
       }
       results.push(msg.result);
       currentIndex += 1;
       nextId += 1;
       if (currentIndex >= commands.length) {
-        ws.close();
-        resolve(results);
+        finish(() => {
+          ws.close();
+          resolve(results);
+        });
         return;
       }
       ws.send(JSON.stringify({id: nextId, ...commands[currentIndex]}));
@@ -221,10 +274,20 @@ async function callWsCommands(
   return promise;
 }
 
-async function verifyDashboardIngress(
+type CardRenderResult = {
+  error: string | null;
+  iframeBody: string | null;
+  src: string | null;
+};
+
+async function openCardPage(
   url: string,
+  dashboardPath: string,
   tokens: TokenResponse,
-): Promise<void> {
+): Promise<{
+  cookies: {name: string; value: string}[];
+  result: CardRenderResult;
+}> {
   const browser = await chromium.launch({headless: true});
   try {
     const context = await browser.newContext();
@@ -248,9 +311,7 @@ async function verifyDashboardIngress(
       {hassUrl: url, tokenData: tokens},
     );
 
-    await page.goto(`${url}/test-ingress/default`, {
-      waitUntil: "domcontentloaded",
-    });
+    await page.goto(`${url}${dashboardPath}`, {waitUntil: "domcontentloaded"});
 
     let cardHandle: Awaited<ReturnType<typeof page.waitForFunction>>;
     try {
@@ -274,10 +335,16 @@ async function verifyDashboardIngress(
           const card = findInShadows(document, "ingress-card");
           if (!card?.shadowRoot) return null;
           const iframe = card.shadowRoot.querySelector("iframe");
-          const errorText = card.shadowRoot.textContent ?? "";
-          if (iframe) return {error: null, src: iframe.getAttribute("src")};
+          if (iframe) {
+            const iframeBody =
+              iframe.contentDocument?.body?.textContent?.trim() ?? "";
+            if (!iframeBody) return null;
+            return {error: null, iframeBody, src: iframe.getAttribute("src")};
+          }
+          const haCard = card.shadowRoot.querySelector("ha-card");
+          const errorText = haCard?.textContent?.trim() ?? "";
           if (errorText.includes("Ingress Card Error:")) {
-            return {error: errorText.trim(), src: null};
+            return {error: errorText, iframeBody: null, src: null};
           }
           return null;
         },
@@ -295,21 +362,37 @@ async function verifyDashboardIngress(
       );
     }
 
-    const result = (await cardHandle.jsonValue()) as {
-      error: string | null;
-      src: string | null;
-    };
-    assert.equal(result.error, null, `Card rendered an error: ${result.error}`);
-    assert.equal(result.src, `/api/hassio_ingress/${INGRESS_TOKEN}/`);
-
+    const result = (await cardHandle.jsonValue()) as CardRenderResult;
     const cookies = await context.cookies(
       `${url}/api/hassio_ingress/${INGRESS_TOKEN}/`,
     );
-    const sessionCookie = cookies.find((c) => c.name === "ingress_session");
-    assert.ok(sessionCookie, "Expected ingress_session cookie to be set");
-    assert.equal(sessionCookie.value, INGRESS_SESSION);
+    return {cookies, result};
   } finally {
     await browser.close();
+  }
+}
+
+async function cleanupConfigDir(dir: string, image: string): Promise<void> {
+  try {
+    await rm(dir, {force: true, recursive: true});
+  } catch {
+    // On Linux CI, Home Assistant writes root-owned files inside /config.
+    try {
+      await execFileAsync("docker", [
+        "run",
+        "--rm",
+        "--entrypoint",
+        "sh",
+        "-v",
+        `${dir}:/cleanup`,
+        image,
+        "-c",
+        "rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?*",
+      ]);
+      await rm(dir, {force: true, recursive: true});
+    } catch {
+      // Best-effort cleanup
+    }
   }
 }
 
@@ -319,6 +402,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
   let containerName = "";
   let adminTokens: TokenResponse;
   let userTokens: TokenResponse;
+  let anyFailure = false;
 
   before(async () => {
     const bundlePath = path.join(process.cwd(), "dist", "ingress-card.js");
@@ -332,16 +416,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
 
     await writeFile(
       path.join(configDir, "configuration.yaml"),
-      [
-        "default_config:",
-        "hassio:",
-        "http:",
-        "  use_x_forwarded_for: true",
-        "  trusted_proxies:",
-        "    - 127.0.0.1",
-        "    - ::1",
-        "",
-      ].join("\n"),
+      ["default_config:", "http:", "  server_port: 8123", ""].join("\n"),
     );
 
     containerName = `ha-ingress-test-${Date.now()}`;
@@ -353,7 +428,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       containerName,
       "--add-host=host.docker.internal:host-gateway",
       "-p",
-      `${HA_PORT}:8123`,
+      `127.0.0.1:${HA_PORT}:8123`,
       "-v",
       `${configDir}:/config`,
       "-e",
@@ -363,8 +438,13 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       HA_IMAGE,
     ]);
 
-    await waitForOnboarding(HA_URL);
-    adminTokens = await completeOnboarding(HA_URL, "admin", "admin1234");
+    try {
+      await waitForOnboarding(HA_URL);
+      adminTokens = await completeOnboarding(HA_URL, "admin", "admin1234");
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    }
 
     const [createdUser] = (await callWsCommands(
       HA_URL,
@@ -397,6 +477,13 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
                 path: "default",
                 title: "Test",
               },
+              {
+                cards: [
+                  {type: "custom:ingress-card", url: `/${ADMIN_ADDON_SLUG}`},
+                ],
+                path: "admin-only",
+                title: "Admin Only",
+              },
             ],
           },
           type: "lovelace/config/save",
@@ -418,6 +505,25 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
   });
 
   after(async () => {
+    if (anyFailure && containerName) {
+      try {
+        const {stderr, stdout} = await execFileAsync("docker", [
+          "logs",
+          "--tail",
+          "50",
+          containerName,
+        ]);
+        console.error("Home Assistant container logs:\n", stdout, stderr);
+      } catch {
+        // Ignore log read errors
+      }
+      if (supervisor) {
+        console.error(
+          "Mock Supervisor requests:\n",
+          JSON.stringify(supervisor.requests),
+        );
+      }
+    }
     if (containerName) {
       try {
         await execFileAsync("docker", ["rm", "-f", containerName]);
@@ -426,14 +532,78 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       }
     }
     if (supervisor) await supervisor.close();
-    if (configDir) await rm(configDir, {force: true, recursive: true});
+    if (configDir) await cleanupConfigDir(configDir, HA_IMAGE);
   });
 
   void it("loads the ingress iframe for an admin user", async () => {
-    await verifyDashboardIngress(HA_URL, adminTokens);
+    try {
+      const {cookies, result} = await openCardPage(
+        HA_URL,
+        "/test-ingress/default",
+        adminTokens,
+      );
+      assert.equal(
+        result.error,
+        null,
+        `Card rendered an error: ${result.error}`,
+      );
+      assert.equal(result.src, `/api/hassio_ingress/${INGRESS_TOKEN}/`);
+      assert.ok(
+        result.iframeBody?.includes("Mock ESPHome Ingress UI"),
+        `Expected proxied iframe UI, got: ${result.iframeBody}`,
+      );
+
+      const sessionCookie = cookies.find((c) => c.name === "ingress_session");
+      assert.ok(sessionCookie, "Expected ingress_session cookie to be set");
+      assert.ok(supervisor?.validSessions.has(sessionCookie.value));
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    }
   });
 
   void it("loads the ingress iframe for a non-admin user", async () => {
-    await verifyDashboardIngress(HA_URL, userTokens);
+    try {
+      const {cookies, result} = await openCardPage(
+        HA_URL,
+        "/test-ingress/default",
+        userTokens,
+      );
+      assert.equal(
+        result.error,
+        null,
+        `Card rendered an error: ${result.error}`,
+      );
+      assert.equal(result.src, `/api/hassio_ingress/${INGRESS_TOKEN}/`);
+      assert.ok(
+        result.iframeBody?.includes("Mock ESPHome Ingress UI"),
+        `Expected proxied iframe UI, got: ${result.iframeBody}`,
+      );
+
+      const sessionCookie = cookies.find((c) => c.name === "ingress_session");
+      assert.ok(sessionCookie, "Expected ingress_session cookie to be set");
+      assert.ok(supervisor?.validSessions.has(sessionCookie.value));
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    }
+  });
+
+  void it("denies non-admin access to an admin-only ingress add-on", async () => {
+    try {
+      const {result} = await openCardPage(
+        HA_URL,
+        "/test-ingress/admin-only",
+        userTokens,
+      );
+      assert.equal(result.src, null);
+      assert.ok(
+        result.error?.includes("Ingress Card Error:"),
+        `Expected Ingress Card Error, got: ${JSON.stringify(result)}`,
+      );
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    }
   });
 });
