@@ -58,6 +58,8 @@ type HomeAssistant = {
     type: string;
     endpoint?: string;
     method?: string;
+    slug?: string;
+    session?: string;
     [key: string]: unknown;
   }) => Promise<T>;
 };
@@ -72,6 +74,40 @@ const BaseElement =
   typeof HTMLElement !== "undefined"
     ? HTMLElement
     : (class {} as unknown as typeof HTMLElement);
+
+function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof (err as {message: unknown}).message === "string"
+  ) {
+    return (err as {message: string}).message;
+  }
+  return String(err);
+}
+
+function isUnknownCommandError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as {code: unknown}).code === "unknown_command"
+  );
+}
+
+function getIngressCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  for (const part of document.cookie.split(";")) {
+    const [rawKey, ...rest] = part.trim().split("=");
+    if (rawKey === "ingress_session") {
+      const value = rest.join("=");
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
 
 function setIngressCookie(session: string): void {
   if (typeof document === "undefined") return;
@@ -124,6 +160,48 @@ function resolveGridOptions(config?: IngressCardConfig): {
   };
 }
 
+async function getAddonInfo(
+  slug: string,
+  hass: HomeAssistant,
+): Promise<AddonInfo | null> {
+  try {
+    return await hass.callWS<AddonInfo>({
+      slug,
+      type: "supervisor/ingress/info",
+    });
+  } catch (err: unknown) {
+    if (!isUnknownCommandError(err)) throw err;
+  }
+
+  // Backwards-compatible fallback for Home Assistant versions before 2026.12
+  try {
+    return await hass.callWS<AddonInfo>({
+      endpoint: `/addons/${slug}/info`,
+      method: "get",
+      type: "supervisor/api",
+    });
+  } catch {
+    const list = await hass.callWS<{addons?: AddonInfo[]}>({
+      endpoint: "/addons",
+      method: "get",
+      type: "supervisor/api",
+    });
+    const found = list?.addons?.find(
+      (a) =>
+        (typeof a.slug === "string" &&
+          a.slug.toLowerCase() === slug.toLowerCase()) ||
+        (typeof a.name === "string" &&
+          a.name.toLowerCase() === slug.toLowerCase()),
+    );
+    if (!found?.slug) return null;
+    return hass.callWS<AddonInfo>({
+      endpoint: `/addons/${found.slug}/info`,
+      method: "get",
+      type: "supervisor/api",
+    });
+  }
+}
+
 class DynamicIngressCard extends BaseElement {
   public static getConfigElement(): HTMLElement {
     return document.createElement("ingress-card-editor");
@@ -137,6 +215,8 @@ class DynamicIngressCard extends BaseElement {
   private _hass?: HomeAssistant;
   private _initialized = false;
   private _currentSrc: string | null = null;
+  private _addonSlug: string | null = null;
+  private _ingressSession: string | null = null;
   private _unsubTemplate: (() => void) | null = null;
   private _refreshInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -217,8 +297,7 @@ class DynamicIngressCard extends BaseElement {
           this._unsubTemplate = unsub;
         })
         .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err);
-          this._showError(`Template render error: ${message}`);
+          this._showError(`Template render error: ${formatError(err)}`);
         });
     } else {
       void this._resolveAndLoad(rawTarget, hass);
@@ -231,8 +310,58 @@ class DynamicIngressCard extends BaseElement {
     }
   }
 
+  private async _createIngressSession(
+    slug: string,
+    hass: HomeAssistant,
+  ): Promise<string | null> {
+    let resp: {session?: string} | null = null;
+    try {
+      resp = await hass.callWS<{session?: string}>({
+        slug,
+        type: "supervisor/ingress/session",
+      });
+    } catch (err: unknown) {
+      if (!isUnknownCommandError(err)) throw err;
+      resp = await hass.callWS<{session?: string}>({
+        endpoint: "/ingress/session",
+        method: "post",
+        type: "supervisor/api",
+      });
+    }
+
+    if (resp?.session) {
+      this._ingressSession = resp.session;
+      setIngressCookie(resp.session);
+      return resp.session;
+    }
+    return null;
+  }
+
   private async _refreshIngressSession(): Promise<string | null> {
     if (!this._hass) return null;
+
+    const existingSession = this._ingressSession ?? getIngressCookie();
+    if (existingSession) {
+      try {
+        await this._hass.callWS({
+          session: existingSession,
+          type: "supervisor/ingress/validate_session",
+        });
+        this._ingressSession = existingSession;
+        return existingSession;
+      } catch {
+        this._ingressSession = null;
+      }
+    }
+
+    if (this._addonSlug) {
+      try {
+        return await this._createIngressSession(this._addonSlug, this._hass);
+      } catch {
+        return null;
+      }
+    }
+
     try {
       const resp = await this._hass.callWS<{session?: string}>({
         endpoint: "/ingress/session",
@@ -240,11 +369,12 @@ class DynamicIngressCard extends BaseElement {
         type: "supervisor/api",
       });
       if (resp?.session) {
+        this._ingressSession = resp.session;
         setIngressCookie(resp.session);
         return resp.session;
       }
     } catch {
-      // Non-fatal background refresh
+      // Non-fatal background refresh for direct ingress URLs
     }
     return null;
   }
@@ -254,6 +384,7 @@ class DynamicIngressCard extends BaseElement {
     hass: HomeAssistant,
   ): Promise<void> {
     if (!target) {
+      this._addonSlug = null;
       this._renderPlaceholder();
       return;
     }
@@ -263,6 +394,7 @@ class DynamicIngressCard extends BaseElement {
 
     // Direct Ingress URL (/api/hassio_ingress/...)
     if (localTarget.startsWith("/api/hassio_ingress/")) {
+      this._addonSlug = null;
       await this._refreshIngressSession();
       const base = localTarget.replace(/\/+$/, "");
       const resolvedUrl = `${base}/`;
@@ -278,37 +410,7 @@ class DynamicIngressCard extends BaseElement {
 
     if (addonMatch) {
       try {
-        await this._refreshIngressSession();
-
-        let info: AddonInfo | null = null;
-        try {
-          info = await hass.callWS<AddonInfo>({
-            endpoint: `/addons/${addonMatch.addonSlug}/info`,
-            method: "get",
-            type: "supervisor/api",
-          });
-        } catch {
-          // If direct addon slug failed, fallback to querying /addons list
-          const list = await hass.callWS<{addons?: AddonInfo[]}>({
-            endpoint: "/addons",
-            method: "get",
-            type: "supervisor/api",
-          });
-          const found = list?.addons?.find(
-            (a) =>
-              (typeof a.slug === "string" &&
-                a.slug.toLowerCase() === addonMatch.addonSlug.toLowerCase()) ||
-              (typeof a.name === "string" &&
-                a.name.toLowerCase() === addonMatch.addonSlug.toLowerCase()),
-          );
-          if (found?.slug) {
-            info = await hass.callWS<AddonInfo>({
-              endpoint: `/addons/${found.slug}/info`,
-              method: "get",
-              type: "supervisor/api",
-            });
-          }
-        }
+        const info = await getAddonInfo(addonMatch.addonSlug, hass);
 
         if (!info?.ingress_url) {
           this._showError(
@@ -317,15 +419,22 @@ class DynamicIngressCard extends BaseElement {
           return;
         }
 
+        const resolvedSlug = info.slug ?? addonMatch.addonSlug;
+        this._addonSlug = resolvedSlug;
+        await this._createIngressSession(resolvedSlug, hass);
+
         const baseIngress = info.ingress_url.replace(/\/+$/, "");
         resolvedUrl = addonMatch.subpath
           ? `${baseIngress}${addonMatch.subpath}`
           : `${baseIngress}/`;
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        this._showError(`Failed to establish Ingress session: ${message}`);
+        this._showError(
+          `Failed to establish Ingress session: ${formatError(err)}`,
+        );
         return;
       }
+    } else {
+      this._addonSlug = null;
     }
 
     if (this._currentSrc !== resolvedUrl) {
@@ -587,5 +696,5 @@ class DynamicIngressCard extends BaseElement {
   }
 }
 
-export {DynamicIngressCard, resolveGridOptions, setIngressCookie};
+export {DynamicIngressCard, formatError, resolveGridOptions, setIngressCookie};
 export type {AddonInfo, GridOptions, HomeAssistant, IngressCardConfig};

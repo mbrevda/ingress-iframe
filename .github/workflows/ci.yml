@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ha_tag: [stable, beta, dev]
+        ha_tag: ${{ github.event_name == 'schedule' && fromJSON('["stable","beta","dev"]') || fromJSON('["stable"]') }}
     continue-on-error: ${{ matrix.ha_tag == 'dev' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

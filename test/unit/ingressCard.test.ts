@@ -1,6 +1,41 @@
 import assert from "node:assert/strict";
 import {describe, it} from "node:test";
-import {DynamicIngressCard, setIngressCookie} from "#src/ingressCard.ts";
+import {setTimeout as delay} from "node:timers/promises";
+import {
+  DynamicIngressCard,
+  type HomeAssistant,
+  formatError,
+  setIngressCookie,
+} from "#src/ingressCard.ts";
+
+function createTestCard(): {
+  card: DynamicIngressCard;
+  refreshSession: () => Promise<string | null>;
+  shadow: {innerHTML: string};
+} {
+  const card = new DynamicIngressCard();
+  const shadow = {innerHTML: ""};
+  Object.defineProperty(card, "shadowRoot", {value: shadow, writable: true});
+  const refresh = Reflect.get(card, "_refreshIngressSession") as () => Promise<
+    string | null
+  >;
+  return {card, refreshSession: () => refresh.call(card), shadow};
+}
+
+function createMockHass(
+  handler: (params: {type: string; [key: string]: unknown}) => Promise<unknown>,
+): HomeAssistant {
+  return {
+    callWS: <T>(params: {type: string; [key: string]: unknown}): Promise<T> =>
+      handler(params) as Promise<T>,
+    connection: {
+      subscribeMessage: (): Promise<() => void> =>
+        Promise.resolve(() => {
+          /* empty */
+        }),
+    },
+  };
+}
 
 void describe("DynamicIngressCard", () => {
   void it("handles setIngressCookie safely in node environment", () => {
@@ -89,5 +124,104 @@ void describe("DynamicIngressCard", () => {
       // @ts-expect-error test invalid input
       card.setConfig(null);
     }, /Invalid configuration/);
+  });
+
+  void it("formats Error instances and Home Assistant WS error objects", () => {
+    assert.equal(formatError(new Error("boom")), "boom");
+    assert.equal(
+      formatError({code: "unauthorized", message: "Unauthorized"}),
+      "Unauthorized",
+    );
+    assert.equal(formatError("plain string"), "plain string");
+  });
+
+  void it("uses dedicated supervisor/ingress commands without calling supervisor/api", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const {card, refreshSession, shadow} = createTestCard();
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/session") {
+        return Promise.resolve({session: "tok-1"});
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        return Promise.resolve(null);
+      }
+      return Promise.reject(new Error(`Unexpected WS call: ${params.type}`));
+    });
+    await delay(0);
+
+    assert.deepEqual(calls, [
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/info"},
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+    ]);
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/abc123/"));
+
+    await refreshSession();
+    assert.deepEqual(calls[2], {
+      session: "tok-1",
+      type: "supervisor/ingress/validate_session",
+    });
+    card.disconnectedCallback();
+  });
+
+  void it("re-creates session when validate_session fails", async () => {
+    const calls: Record<string, unknown>[] = [];
+    let sessionCount = 0;
+    const {card, refreshSession} = createTestCard();
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/session") {
+        sessionCount += 1;
+        return Promise.resolve({session: `tok-${sessionCount}`});
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        return Promise.reject(new Error("Invalid session"));
+      }
+      return Promise.reject(new Error(`Unexpected WS call: ${params.type}`));
+    });
+    await delay(0);
+
+    const refreshed = await refreshSession();
+    assert.equal(refreshed, "tok-2");
+    assert.deepEqual(calls.slice(2), [
+      {session: "tok-1", type: "supervisor/ingress/validate_session"},
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+    ]);
+    card.disconnectedCallback();
+  });
+
+  void it("does not fall back to supervisor/api on unauthorized errors", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const {card, shadow} = createTestCard();
+
+    card.setConfig({type: "custom:ingress-card", url: "/a0d7b954_admin_only"});
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      return Promise.reject({code: "unauthorized", message: "Unauthorized"});
+    });
+    await delay(0);
+
+    assert.deepEqual(calls, [
+      {slug: "a0d7b954_admin_only", type: "supervisor/ingress/info"},
+    ]);
+    assert.ok(shadow.innerHTML.includes("Unauthorized"));
+    assert.ok(!shadow.innerHTML.includes("[object Object]"));
+    card.disconnectedCallback();
   });
 });
