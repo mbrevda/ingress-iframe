@@ -9,8 +9,11 @@ import {promisify} from "node:util";
 
 type RecordedRequest = {method: string; url: string};
 
+type ValidateHold = {release: () => void; started: Promise<undefined>};
+
 type MockSupervisorHandle = {
   close: () => Promise<void>;
+  holdNextValidate: () => ValidateHold;
   port: number;
   requests: RecordedRequest[];
   url: string;
@@ -331,6 +334,10 @@ async function handleRequest(
   requests: RecordedRequest[],
   validSessions: Map<string, string>,
   nextSessionId: () => string,
+  consumeValidateHold: () => {
+    gate: Promise<undefined>;
+    notifyStarted: () => void;
+  } | null,
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   const rawUrl = req.url ?? "/";
@@ -360,6 +367,11 @@ async function handleRequest(
 
   if (method === "POST" && path === "/ingress/validate_session") {
     const body = await readJsonBody(req);
+    const hold = consumeValidateHold();
+    if (hold) {
+      hold.notifyStarted();
+      await hold.gate;
+    }
     const session = typeof body.session === "string" ? body.session : "";
     if (!session || !validSessions.has(session)) {
       sendJson(res, 401, {message: "Invalid session", result: "error"});
@@ -400,8 +412,36 @@ async function startMockSupervisor(
     return `mock-session-${counter}`;
   };
 
+  let pendingValidateHold: {
+    gate: Promise<undefined>;
+    notifyStarted: () => void;
+  } | null = null;
+
+  const holdNextValidate = (): ValidateHold => {
+    const {promise: started, resolve: notifyStarted} =
+      Promise.withResolvers<undefined>();
+    const {promise: gate, resolve: releaseGate} =
+      Promise.withResolvers<undefined>();
+    pendingValidateHold = {
+      gate,
+      notifyStarted: (): void => {
+        notifyStarted(undefined);
+      },
+    };
+    return {
+      release: () => {
+        releaseGate(undefined);
+      },
+      started,
+    };
+  };
+
   const server: Server = createServer((req, res) => {
-    void handleRequest(req, res, requests, validSessions, nextSessionId);
+    void handleRequest(req, res, requests, validSessions, nextSessionId, () => {
+      const hold = pendingValidateHold;
+      pendingValidateHold = null;
+      return hold;
+    });
   });
 
   server.listen(port, host);
@@ -414,6 +454,7 @@ async function startMockSupervisor(
 
   return {
     close: () => closeServer(),
+    holdNextValidate,
     port: actualPort,
     requests,
     url: `http://${host}:${actualPort}`,

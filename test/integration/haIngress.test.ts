@@ -487,6 +487,16 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
                 path: "admin-only",
                 title: "Admin Only",
               },
+              {
+                cards: [
+                  {
+                    type: "custom:ingress-card",
+                    url: `/api/hassio_ingress/${INGRESS_TOKEN}/`,
+                  },
+                ],
+                path: "direct",
+                title: "Direct",
+              },
             ],
           },
           type: "lovelace/config/save",
@@ -716,6 +726,267 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       const iframeBody = (await handle.jsonValue()) ?? "";
       assert.ok(iframeBody.includes(nonAdminUserId));
       assert.ok(!iframeBody.includes(adminUserId));
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it("does not leak prior user identity on direct ingress URL account switch", async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+
+      await page.goto(`${HA_URL}/local/ingress-card.js`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.evaluate(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+      await page.goto(`${HA_URL}/test-ingress/direct`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.waitForFunction(
+        (expectedUserId: string) => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+          return body.includes(expectedUserId);
+        },
+        adminUserId,
+        {timeout: 15_000},
+      );
+
+      // Switch to non-admin user in the same tab and reload direct URL
+      await page.evaluate(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: userTokens},
+      );
+      await page.reload({waitUntil: "domcontentloaded"});
+
+      // Wait for iframe to load; it must NOT contain adminUserId and cookie must be cleared
+      await page.waitForFunction(
+        () => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          return Boolean(iframe?.contentDocument?.body);
+        },
+        undefined,
+        {timeout: 15_000},
+      );
+
+      const directBody = await page.evaluate(() => {
+        const findInShadows = (
+          root: Document | ShadowRoot,
+          selector: string,
+        ): Element | null => {
+          const direct = root.querySelector(selector);
+          if (direct) return direct;
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) {
+              const nested = findInShadows(el.shadowRoot, selector);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+        const card = findInShadows(document, "ingress-card");
+        const iframe = card?.shadowRoot?.querySelector("iframe");
+        return iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+      });
+      assert.ok(
+        !directBody.includes(adminUserId),
+        `Non-admin direct URL must not receive admin identity, got: ${directBody}`,
+      );
+      const cookies = await context.cookies(
+        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+      );
+      assert.equal(
+        cookies.find((c) => c.name === "ingress_session"),
+        undefined,
+      );
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it("ignores pending validate_session if user switches before validation completes", async () => {
+    assert.ok(supervisor);
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+
+      await page.goto(`${HA_URL}/local/ingress-card.js`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.evaluate(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+      await page.goto(`${HA_URL}/test-ingress/default`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.waitForFunction(
+        (expectedUserId: string) => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+          return body.includes(expectedUserId);
+        },
+        adminUserId,
+        {timeout: 15_000},
+      );
+
+      // Hold the next /ingress/validate_session in mockSupervisor, trigger refresh, then switch hass.user
+      const hold = supervisor.holdNextValidate();
+      const refreshPromise = page.evaluate(() => {
+        const findInShadows = (
+          root: Document | ShadowRoot,
+          selector: string,
+        ): Element | null => {
+          const direct = root.querySelector(selector);
+          if (direct) return direct;
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) {
+              const nested = findInShadows(el.shadowRoot, selector);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+        const card = findInShadows(document, "ingress-card") as
+          | (Element & {_refreshIngressSession: () => Promise<string | null>})
+          | null;
+        if (!card) return Promise.resolve(null);
+        return card._refreshIngressSession();
+      });
+
+      await hold.started;
+
+      // Switch card.hass to non-admin user while admin's validate_session is still in flight
+      await page.evaluate((newUserId: string) => {
+        const findInShadows = (
+          root: Document | ShadowRoot,
+          selector: string,
+        ): Element | null => {
+          const direct = root.querySelector(selector);
+          if (direct) return direct;
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) {
+              const nested = findInShadows(el.shadowRoot, selector);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+        const card = findInShadows(document, "ingress-card") as
+          | (Element & {hass: {user?: {id?: string}}})
+          | null;
+        if (card?.hass) card.hass = {...card.hass, user: {id: newUserId}};
+      }, nonAdminUserId);
+
+      hold.release();
+      const staleRefreshResult = await refreshPromise;
+      assert.equal(staleRefreshResult, null);
+
+      const cookies = await context.cookies(
+        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+      );
+      const sessionCookie = cookies.find((c) => c.name === "ingress_session");
+      assert.ok(sessionCookie);
+      assert.equal(
+        supervisor.validSessions.get(sessionCookie.value),
+        nonAdminUserId,
+      );
     } catch (err) {
       anyFailure = true;
       throw err;
