@@ -991,7 +991,13 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       const storedAfterSwitch = await page.evaluate(() =>
         globalThis.sessionStorage.getItem("ingress_session"),
       );
-      assert.equal(storedAfterSwitch, null);
+      assert.ok(storedAfterSwitch);
+      const parsedStored = JSON.parse(storedAfterSwitch) as {
+        session: string;
+        userId: string;
+      };
+      assert.equal(parsedStored.userId, adminUserId);
+      assert.notEqual(parsedStored.userId, nonAdminUserId);
     } catch (err) {
       anyFailure = true;
       throw err;
