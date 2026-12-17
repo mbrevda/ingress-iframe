@@ -402,6 +402,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
   let containerName = "";
   let adminTokens: TokenResponse;
   let userTokens: TokenResponse;
+  let adminUserId = "";
   let nonAdminUserId = "";
   let anyFailure = false;
 
@@ -447,7 +448,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       throw err;
     }
 
-    const [createdUser] = (await callWsCommands(
+    const [createdUser, currentUser] = (await callWsCommands(
       HA_URL,
       adminTokens.access_token,
       [
@@ -457,6 +458,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           name: "Regular User",
           type: "config/auth/create",
         },
+        {type: "auth/current_user"},
         {
           res_type: "module",
           type: "lovelace/resources/create",
@@ -491,8 +493,9 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           url_path: "test-ingress",
         },
       ],
-    )) as [{user: {id: string}}];
+    )) as [{user: {id: string}}, {id: string}];
     nonAdminUserId = createdUser.user.id;
+    adminUserId = currentUser.id;
 
     await callWsCommands(HA_URL, adminTokens.access_token, [
       {
@@ -615,8 +618,10 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       const context = await browser.newContext();
       const page = await context.newPage();
 
-      // Step 1: Log in as admin in this tab and load the add-on
-      await page.addInitScript(
+      // Step 1: Set admin tokens once via page.evaluate (not addInitScript, which would
+      // re-run on reload), then navigate to the dashboard and verify admin identity.
+      await page.goto(HA_URL, {waitUntil: "domcontentloaded"});
+      await page.evaluate(
         ({hassUrl, tokenData}) => {
           globalThis.localStorage.setItem(
             "hassTokens",
@@ -637,7 +642,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         waitUntil: "domcontentloaded",
       });
       await page.waitForFunction(
-        () => {
+        (expectedUserId: string) => {
           const findInShadows = (
             root: Document | ShadowRoot,
             selector: string,
@@ -654,9 +659,10 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           };
           const card = findInShadows(document, "ingress-card");
           const iframe = card?.shadowRoot?.querySelector("iframe");
-          return Boolean(iframe?.contentDocument?.body?.textContent?.trim());
+          const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+          return body.includes(expectedUserId);
         },
-        undefined,
+        adminUserId,
         {timeout: 15_000},
       );
 
@@ -707,6 +713,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
 
       const iframeBody = (await handle.jsonValue()) ?? "";
       assert.ok(iframeBody.includes(nonAdminUserId));
+      assert.ok(!iframeBody.includes(adminUserId));
     } catch (err) {
       anyFailure = true;
       throw err;
