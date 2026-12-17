@@ -618,9 +618,11 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
       const context = await browser.newContext();
       const page = await context.newPage();
 
-      // Step 1: Set admin tokens once via page.evaluate (not addInitScript, which would
-      // re-run on reload), then navigate to the dashboard and verify admin identity.
-      await page.goto(HA_URL, {waitUntil: "domcontentloaded"});
+      // Step 1: Seed admin tokens on a static same-origin URL (no auth redirect),
+      // then navigate to the dashboard and verify admin identity.
+      await page.goto(`${HA_URL}/local/ingress-card.js`, {
+        waitUntil: "domcontentloaded",
+      });
       await page.evaluate(
         ({hassUrl, tokenData}) => {
           globalThis.localStorage.setItem(
