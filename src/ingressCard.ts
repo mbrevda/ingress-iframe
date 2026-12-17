@@ -298,13 +298,15 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public set hass(hass: HomeAssistant) {
-    const prevUserId = this._hass?.user?.id ?? null;
+    const prevHass = this._hass;
+    const prevUserId = prevHass?.user?.id ?? null;
     const nextUserId = hass?.user?.id ?? null;
     const userChanged = prevUserId !== nextUserId;
     this._hass = hass;
     if (userChanged) {
       this._ingressSession = null;
       this._ingressSessionUserId = null;
+      if (prevHass) clearIngressCookie();
       if (this._initialized && hass && this._config) {
         this._init(hass);
         return;
