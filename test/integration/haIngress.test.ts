@@ -1087,6 +1087,15 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         undefined,
       );
 
+      // Trigger a proxy request while user B's session gate is still held and confirm user A's identity is not forwarded
+      const proxyWhileHeld = await page.evaluate(async (proxyPath: string) => {
+        const res = await fetch(proxyPath);
+        return {body: await res.text(), status: res.status};
+      }, `/api/hassio_ingress/${INGRESS_TOKEN}/`);
+      assert.equal(proxyWhileHeld.status, 401);
+      assert.ok(!proxyWhileHeld.body.includes(adminUserId));
+      assert.ok(!proxyWhileHeld.body.includes("Mock ESPHome Ingress UI"));
+
       // Now allow user B's session creation to complete and verify the proxied add-on receives nonAdminUserId
       releaseUserB(undefined);
 
