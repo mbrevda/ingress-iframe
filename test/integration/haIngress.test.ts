@@ -952,6 +952,11 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
 
       await hold.started;
 
+      // Hold user B's session creation briefly to verify admin's cookie is cleared immediately on switch
+      const {promise: userBGate, resolve: releaseUserB} =
+        Promise.withResolvers<undefined>();
+      await page.exposeFunction("waitForUserBSessionGate", () => userBGate);
+
       // Switch card.hass to a real non-admin WebSocket session while admin's validate_session is in flight
       await page.evaluate(
         async ({
@@ -1033,7 +1038,16 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           if (card?._hass) {
             card.hass = {
               ...card._hass,
-              callWS: (params: Record<string, unknown>): Promise<unknown> => {
+              callWS: async (
+                params: Record<string, unknown>,
+              ): Promise<unknown> => {
+                if (params.type === "supervisor/ingress/session") {
+                  await (
+                    globalThis as unknown as {
+                      waitForUserBSessionGate: () => Promise<undefined>;
+                    }
+                  ).waitForUserBSessionGate();
+                }
                 const {promise, reject, resolve} =
                   Promise.withResolvers<unknown>();
                 const id = nextId;
@@ -1053,9 +1067,28 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         },
       );
 
+      // Before user B's session creation completes, admin's cookie must already be cleared
+      const cookiesDuringSwitch = await context.cookies(
+        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+      );
+      assert.equal(
+        cookiesDuringSwitch.find((c) => c.name === "ingress_session"),
+        undefined,
+      );
+
       hold.release();
       const staleRefreshResult = await refreshPromise;
       assert.equal(staleRefreshResult, null);
+      const cookiesAfterStaleValidate = await context.cookies(
+        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+      );
+      assert.equal(
+        cookiesAfterStaleValidate.find((c) => c.name === "ingress_session"),
+        undefined,
+      );
+
+      // Now allow user B's session creation to complete and verify the proxied add-on receives nonAdminUserId
+      releaseUserB(undefined);
 
       // Reload the iframe so it fetches /api/hassio_ingress/... with the active cookie
       // and confirm the proxied add-on receives nonAdminUserId (never adminUserId)
