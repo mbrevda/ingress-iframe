@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {describe, it} from "node:test";
+import {beforeEach, describe, it} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {
   DynamicIngressCard,
@@ -38,6 +38,10 @@ function createMockHass(
 }
 
 void describe("DynamicIngressCard", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
   void it("handles setIngressCookie safely in node environment", () => {
     assert.doesNotThrow(() => {
       setIngressCookie("test_session_token");
@@ -222,6 +226,100 @@ void describe("DynamicIngressCard", () => {
     ]);
     assert.ok(shadow.innerHTML.includes("Unauthorized"));
     assert.ok(!shadow.innerHTML.includes("[object Object]"));
+    card.disconnectedCallback();
+  });
+
+  void it("falls back to supervisor/api only on unknown_command", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const {card, shadow} = createTestCard();
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      if (
+        params.type === "supervisor/ingress/info" ||
+        params.type === "supervisor/ingress/session"
+      ) {
+        return Promise.reject({
+          code: "unknown_command",
+          message: "Unknown command",
+        });
+      }
+      if (
+        params.type === "supervisor/api" &&
+        params.endpoint === "/addons/5c53de3b_esphome/info"
+      ) {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/legacy123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (
+        params.type === "supervisor/api" &&
+        params.endpoint === "/ingress/session"
+      ) {
+        return Promise.resolve({session: "legacy-tok"});
+      }
+      return Promise.reject(new Error(`Unexpected WS call: ${params.type}`));
+    });
+    await delay(0);
+
+    assert.deepEqual(calls, [
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/info"},
+      {
+        endpoint: "/addons/5c53de3b_esphome/info",
+        method: "get",
+        type: "supervisor/api",
+      },
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+      {endpoint: "/ingress/session", method: "post", type: "supervisor/api"},
+    ]);
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/legacy123/"));
+    card.disconnectedCallback();
+  });
+
+  void it("handles direct ingress URLs and recovers after transient errors", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const {card, shadow} = createTestCard();
+
+    card.setConfig({
+      type: "custom:ingress-card",
+      url: "/api/hassio_ingress/direct123",
+    });
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      return Promise.resolve({session: "direct-tok"});
+    });
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/direct123/"));
+
+    // Simulate transient failure on add-on resolution, then recovery to same URL
+    let shouldFail = true;
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      if (shouldFail) {
+        return Promise.reject({code: "unknown_error", message: "Temporary"});
+      }
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/addon456/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve({session: "addon-tok"});
+    });
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("Temporary"));
+
+    shouldFail = false;
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/addon456/"));
     card.disconnectedCallback();
   });
 });
