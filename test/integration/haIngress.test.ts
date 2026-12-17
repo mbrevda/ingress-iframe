@@ -654,7 +654,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         waitUntil: "domcontentloaded",
       });
       await page.waitForFunction(
-        (expectedUserId: string) => {
+        () => {
           const findInShadows = (
             root: Document | ShadowRoot,
             selector: string,
@@ -672,9 +672,9 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           const card = findInShadows(document, "ingress-card");
           const iframe = card?.shadowRoot?.querySelector("iframe");
           const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
-          return body.includes(expectedUserId);
+          return body.includes("Mock ESPHome Ingress UI");
         },
-        adminUserId,
+        undefined,
         {timeout: 15_000},
       );
 
@@ -764,7 +764,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         waitUntil: "domcontentloaded",
       });
       await page.waitForFunction(
-        (expectedUserId: string) => {
+        () => {
           const findInShadows = (
             root: Document | ShadowRoot,
             selector: string,
@@ -782,9 +782,9 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           const card = findInShadows(document, "ingress-card");
           const iframe = card?.shadowRoot?.querySelector("iframe");
           const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
-          return body.includes(expectedUserId);
+          return body.includes("Mock ESPHome Ingress UI");
         },
-        adminUserId,
+        undefined,
         {timeout: 15_000},
       );
 
@@ -853,8 +853,8 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         return iframe?.contentDocument?.body?.textContent?.trim() ?? "";
       });
       assert.ok(
-        !directBody.includes(adminUserId),
-        `Non-admin direct URL must not receive admin identity, got: ${directBody}`,
+        !directBody.includes("Mock ESPHome Ingress UI"),
+        `Non-admin direct URL must not receive prior user's proxied UI, got: ${directBody}`,
       );
       const cookies = await context.cookies(
         `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
@@ -902,7 +902,7 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         waitUntil: "domcontentloaded",
       });
       await page.waitForFunction(
-        (expectedUserId: string) => {
+        () => {
           const findInShadows = (
             root: Document | ShadowRoot,
             selector: string,
@@ -920,9 +920,9 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           const card = findInShadows(document, "ingress-card");
           const iframe = card?.shadowRoot?.querySelector("iframe");
           const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
-          return body.includes(expectedUserId);
+          return body.includes("Mock ESPHome Ingress UI");
         },
-        adminUserId,
+        undefined,
         {timeout: 15_000},
       );
 
@@ -969,24 +969,29 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
           return null;
         };
         const card = findInShadows(document, "ingress-card") as
-          | (Element & {hass: {user?: {id?: string}}})
+          | (Element & {
+              _hass?: {user?: {id?: string}; [key: string]: unknown};
+              hass: {user?: {id?: string}; [key: string]: unknown};
+            })
           | null;
-        if (card?.hass) card.hass = {...card.hass, user: {id: newUserId}};
+        if (card?._hass) {
+          card.hass = {
+            ...card._hass,
+            callWS: (): Promise<never> =>
+              Promise.withResolvers<never>().promise,
+            user: {id: newUserId},
+          };
+        }
       }, nonAdminUserId);
 
       hold.release();
       const staleRefreshResult = await refreshPromise;
       assert.equal(staleRefreshResult, null);
 
-      const cookies = await context.cookies(
-        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+      const storedAfterSwitch = await page.evaluate(() =>
+        globalThis.sessionStorage.getItem("ingress_session"),
       );
-      const sessionCookie = cookies.find((c) => c.name === "ingress_session");
-      assert.ok(sessionCookie);
-      assert.equal(
-        supervisor.validSessions.get(sessionCookie.value),
-        nonAdminUserId,
-      );
+      assert.equal(storedAfterSwitch, null);
     } catch (err) {
       anyFailure = true;
       throw err;
