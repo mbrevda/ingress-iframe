@@ -521,4 +521,242 @@ void describe("DynamicIngressCard", () => {
     assert.equal(sessionStorage.getItem("ingress_session"), null);
     card.disconnectedCallback();
   });
+
+  void describe("add-on session negotiation", () => {
+    const slug = "5c53de3b_esphome";
+    const ingressUrl = "/api/hassio_ingress/test-addon/";
+    const storageKey = "ingress_session";
+    const infoRequest = {slug, type: "supervisor/ingress/info"};
+    const createRequest = {slug, type: "supervisor/ingress/session"};
+    const validateRequest = {
+      session: "saved-token",
+      type: "supervisor/ingress/validate_session",
+    };
+
+    for (const {name, stored, validates, replaces} of [
+      {
+        name: "valid",
+        replaces: false,
+        stored: '{"session":"saved-token","userId":"user-1"}',
+        validates: true,
+      },
+      {
+        name: "expired",
+        replaces: true,
+        stored: '{"session":"saved-token","userId":"user-1"}',
+        validates: true,
+      },
+      {
+        name: "empty",
+        replaces: true,
+        stored: '{"session":"","userId":"user-1"}',
+        validates: false,
+      },
+      {name: "malformed", replaces: true, stored: "{", validates: false},
+    ]) {
+      void it(`handles a stored session on a fresh card (${name})`, async (t) => {
+        const {card, shadow} = createTestCard();
+        t.after(() => card.disconnectedCallback());
+        sessionStorage.setItem(storageKey, stored);
+        const calls: Record<string, unknown>[] = [];
+        card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
+        card.hass = createMockHass((params) => {
+          calls.push(params);
+          switch (params.type) {
+            case "supervisor/ingress/info":
+              return Promise.resolve({ingress_url: ingressUrl});
+            case "supervisor/ingress/validate_session":
+              return replaces
+                ? Promise.reject(new Error("Session expired"))
+                : Promise.resolve(null);
+            case "supervisor/ingress/session":
+              return Promise.resolve({session: "replacement-token"});
+            default:
+              return Promise.reject(
+                new Error(`Unexpected WS call: ${params.type}`),
+              );
+          }
+        });
+        await delay(0);
+
+        assert.deepEqual(calls, [
+          infoRequest,
+          ...(validates ? [validateRequest] : []),
+          ...(replaces ? [createRequest] : []),
+        ]);
+        assert.deepEqual(
+          JSON.parse(sessionStorage.getItem(storageKey) ?? "null"),
+          {
+            session: replaces ? "replacement-token" : "saved-token",
+            userId: "user-1",
+          },
+        );
+        assert.ok(shadow.innerHTML.includes(`src="${ingressUrl}"`));
+      });
+    }
+
+    void it("stops before creating a session when the add-on has no ingress URL", async (t) => {
+      const {card, shadow} = createTestCard();
+      t.after(() => card.disconnectedCallback());
+      const calls: Record<string, unknown>[] = [];
+      card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
+      card.hass = createMockHass((params) => {
+        calls.push(params);
+        return Promise.resolve({slug});
+      });
+      await delay(0);
+
+      assert.deepEqual(calls, [infoRequest]);
+      assert.ok(shadow.innerHTML.includes(slug));
+      assert.ok(shadow.innerHTML.includes("Ingress Card Error:"));
+      assert.ok(!shadow.innerHTML.includes("<iframe"));
+      assert.equal(sessionStorage.getItem(storageKey), null);
+    });
+
+    void it("does not fall back when session creation is denied after a successful lookup", async (t) => {
+      const {card, shadow} = createTestCard();
+      t.after(() => card.disconnectedCallback());
+      const calls: Record<string, unknown>[] = [];
+      card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
+      card.hass = createMockHass((params) => {
+        calls.push(params);
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({ingress_url: ingressUrl, slug});
+        }
+        return Promise.reject({
+          code: "unauthorized",
+          message: "Session denied",
+        });
+      });
+      await delay(0);
+
+      assert.deepEqual(calls, [infoRequest, createRequest]);
+      assert.ok(
+        shadow.innerHTML.includes(
+          "Failed to establish Ingress session: Session denied",
+        ),
+      );
+      assert.ok(!shadow.innerHTML.includes("<iframe"));
+      assert.equal(sessionStorage.getItem(storageKey), null);
+    });
+
+    void it("resolves a legacy add-on name to its canonical slug and preserves the subpath", async (t) => {
+      const {card, shadow} = createTestCard();
+      t.after(() => card.disconnectedCallback());
+      const calls: Record<string, unknown>[] = [];
+      card.setConfig({
+        type: "custom:ingress-card",
+        url: "/local_dashboard/devices?view=list#top",
+      });
+      card.hass = createMockHass((params) => {
+        calls.push(params);
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.reject({code: "unknown_command"});
+        }
+        if (params.type === "supervisor/ingress/session") {
+          return Promise.resolve({session: "canonical-token"});
+        }
+        switch (params.endpoint) {
+          case "/addons/local_dashboard/info":
+            return Promise.reject(new Error("Add-on not found"));
+          case "/addons":
+            return Promise.resolve({
+              addons: [
+                {name: "Other", slug: "local_other"},
+                {name: "Local_Dashboard", slug},
+              ],
+            });
+          case `/addons/${slug}/info`:
+            return Promise.resolve({ingress_url: ingressUrl, slug});
+          default:
+            return Promise.reject(
+              new Error(`Unexpected endpoint: ${String(params.endpoint)}`),
+            );
+        }
+      });
+      await delay(0);
+
+      assert.deepEqual(calls, [
+        {slug: "local_dashboard", type: "supervisor/ingress/info"},
+        {
+          endpoint: "/addons/local_dashboard/info",
+          method: "get",
+          type: "supervisor/api",
+        },
+        {endpoint: "/addons", method: "get", type: "supervisor/api"},
+        {
+          endpoint: `/addons/${slug}/info`,
+          method: "get",
+          type: "supervisor/api",
+        },
+        createRequest,
+      ]);
+      assert.ok(
+        shadow.innerHTML.includes(`src="${ingressUrl}devices?view=list#top"`),
+      );
+    });
+
+    for (const rejectOldLookup of [false, true]) {
+      const outcome = rejectOldLookup ? "failure" : "success";
+      void it(`ignores a stale add-on lookup ${outcome} after the target changes`, async (t) => {
+        const {card, shadow} = createTestCard();
+        t.after(() => card.disconnectedCallback());
+        const lookup = Promise.withResolvers<{
+          ingress_url: string;
+          slug: string;
+        }>();
+        const calls: Record<string, unknown>[] = [];
+        const newUrl = "https://example.com/dashboard";
+        card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
+        card.hass = createMockHass((params) => {
+          calls.push(params);
+          return params.type === "supervisor/ingress/info"
+            ? lookup.promise
+            : Promise.resolve({session: "stale-token"});
+        });
+        assert.deepEqual(calls, [infoRequest]);
+        card.setConfig({type: "custom:ingress-card", url: newUrl});
+
+        if (rejectOldLookup) {
+          lookup.reject(new Error("Old add-on is unavailable"));
+        } else {
+          lookup.resolve({ingress_url: ingressUrl, slug});
+        }
+        await delay(0);
+
+        assert.deepEqual(calls, [infoRequest]);
+        assert.ok(shadow.innerHTML.includes(`src="${newUrl}"`));
+        assert.ok(!shadow.innerHTML.includes("Ingress Card Error:"));
+        assert.equal(sessionStorage.getItem(storageKey), null);
+      });
+    }
+  });
+
+  void it("shows a template subscription error as text without requesting ingress", async (t) => {
+    const {card, shadow} = createTestCard();
+    t.after(() => card.disconnectedCallback());
+    const callWS = t.mock.fn(() =>
+      Promise.reject(new Error("Unexpected WS call")),
+    );
+    const hass = createMockHass(callWS);
+    hass.connection.subscribeMessage = (): Promise<() => void> =>
+      Promise.reject({
+        code: "template_error",
+        message: "Invalid <filter> & expression",
+      });
+    card.setConfig({
+      type: "custom:ingress-card",
+      url: "{{ states('sensor.url') }}",
+    });
+    card.hass = hass;
+    await delay(0);
+
+    assert.equal(callWS.mock.callCount(), 0);
+    assert.ok(
+      shadow.innerHTML.includes(
+        "Template render error: Invalid &lt;filter&gt; &amp; expression",
+      ),
+    );
+    assert.ok(!shadow.innerHTML.includes("<iframe"));
+  });
 });
