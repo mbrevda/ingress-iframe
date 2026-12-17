@@ -491,4 +491,34 @@ void describe("DynamicIngressCard", () => {
       {endpoint: "/ingress/session", method: "post", type: "supervisor/api"},
     ]);
   });
+
+  void it("ignores pending create_session if hass.user.id mutates in-place", async () => {
+    const {promise: gate, resolve: releaseCreate} =
+      Promise.withResolvers<undefined>();
+    const {card} = createTestCard();
+    const createSession = Reflect.get(card, "_createIngressSession") as (
+      slug: string,
+      hass: HomeAssistant,
+    ) => Promise<string | null>;
+
+    const sharedHass = createMockHass(
+      () => gate.then(() => ({session: "session-user-a"})),
+      "user-a",
+    );
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = sharedHass;
+
+    const pendingCreate = createSession.call(
+      card,
+      "5c53de3b_esphome",
+      sharedHass,
+    );
+    sharedHass.user = {id: "user-b"};
+    releaseCreate(undefined);
+
+    const result = await pendingCreate;
+    assert.equal(result, null);
+    assert.equal(sessionStorage.getItem("ingress_session"), null);
+    card.disconnectedCallback();
+  });
 });

@@ -382,6 +382,7 @@ class DynamicIngressCard extends BaseElement {
     slug: string,
     hass: HomeAssistant,
   ): Promise<string | null> {
+    const ownerId = hass.user?.id ?? null;
     let resp: {session?: string} | null = null;
     try {
       resp = await hass.callWS<{session?: string}>({
@@ -398,7 +399,7 @@ class DynamicIngressCard extends BaseElement {
     }
 
     if (resp?.session) {
-      if (!this._saveSession(resp.session, hass)) return null;
+      if (!this._saveSession(resp.session, hass, ownerId)) return null;
       return resp.session;
     }
     return null;
@@ -419,17 +420,21 @@ class DynamicIngressCard extends BaseElement {
     return getStoredSession(ownerId);
   }
 
-  private _saveSession(session: string, hass: HomeAssistant): boolean {
-    const ownerId = hass.user?.id ?? null;
+  private _saveSession(
+    session: string,
+    hass: HomeAssistant,
+    expectedOwnerId: string | null = hass.user?.id ?? null,
+  ): boolean {
+    const currentOwnerId = (this._hass ?? hass).user?.id ?? null;
     if (
       (this._hass && this._hass !== hass) ||
-      (this._hass && (this._hass.user?.id ?? null) !== ownerId)
+      currentOwnerId !== expectedOwnerId
     ) {
       return false;
     }
     this._ingressSession = session;
-    this._ingressSessionUserId = ownerId;
-    storeSession(session, ownerId);
+    this._ingressSessionUserId = expectedOwnerId;
+    storeSession(session, expectedOwnerId);
     setIngressCookie(session);
     return true;
   }
@@ -449,7 +454,7 @@ class DynamicIngressCard extends BaseElement {
         if (this._hass !== hass || (this._hass?.user?.id ?? null) !== ownerId) {
           return null;
         }
-        this._saveSession(existingSession, hass);
+        if (!this._saveSession(existingSession, hass, ownerId)) return null;
         return existingSession;
       } catch {
         this._ingressSession = null;
@@ -474,7 +479,7 @@ class DynamicIngressCard extends BaseElement {
           type: "supervisor/ingress/validate_session",
         });
         if (isStaleUser()) return null;
-        this._saveSession(existingSession, hassRef);
+        if (!this._saveSession(existingSession, hassRef, ownerId)) return null;
         return existingSession;
       } catch {
         this._ingressSession = null;
@@ -506,7 +511,7 @@ class DynamicIngressCard extends BaseElement {
       });
       if (isStaleUser()) return null;
       if (resp?.session) {
-        this._saveSession(resp.session, hassRef);
+        if (!this._saveSession(resp.session, hassRef, ownerId)) return null;
         return resp.session;
       }
     } catch {
