@@ -48,6 +48,7 @@ type AddonInfo = {
 
 type HomeAssistant = {
   panels?: Record<string, HassPanelInfo>;
+  user?: {id?: string};
   connection: {
     subscribeMessage: <T>(
       callback: (result: T) => void,
@@ -97,23 +98,53 @@ function isUnknownCommandError(err: unknown): boolean {
   );
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 const SESSION_STORAGE_KEY = "ingress_session";
 
-function getStoredSession(): string | null {
+function getStoredSession(ownerId: string | null): string | null {
+  if (!ownerId) return null;
   try {
     if (typeof sessionStorage === "undefined") return null;
-    const value = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    return value && value.length > 0 ? value : null;
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "session" in parsed &&
+      "userId" in parsed &&
+      typeof (parsed as {session: unknown}).session === "string" &&
+      (parsed as {session: string}).session.length > 0 &&
+      (parsed as {userId: unknown}).userId === ownerId
+    ) {
+      return (parsed as {session: string}).session;
+    }
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    return null;
   } catch {
     return null;
   }
 }
 
-function storeSession(session: string): void {
+function storeSession(session: string, ownerId: string | null): void {
   try {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, session);
+    if (typeof sessionStorage === "undefined") return;
+    if (!ownerId) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
     }
+    sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({session, userId: ownerId}),
+    );
   } catch {
     // Ignore storage errors in restricted contexts
   }
@@ -227,6 +258,7 @@ class DynamicIngressCard extends BaseElement {
   private _currentSrc: string | null = null;
   private _addonSlug: string | null = null;
   private _ingressSession: string | null = null;
+  private _ingressSessionUserId: string | null = null;
   private _resolveSeq = 0;
   private _unsubTemplate: (() => void) | null = null;
   private _refreshInterval: ReturnType<typeof setInterval> | null = null;
@@ -341,31 +373,48 @@ class DynamicIngressCard extends BaseElement {
     }
 
     if (resp?.session) {
-      this._ingressSession = resp.session;
-      storeSession(resp.session);
-      setIngressCookie(resp.session);
+      this._saveSession(resp.session, hass);
       return resp.session;
     }
     return null;
+  }
+
+  private _getCachedSession(hass: HomeAssistant): string | null {
+    const ownerId = hass.user?.id ?? null;
+    if (this._ingressSession && this._ingressSessionUserId === ownerId) {
+      return this._ingressSession;
+    }
+    if (this._ingressSessionUserId !== ownerId) {
+      this._ingressSession = null;
+      this._ingressSessionUserId = null;
+    }
+    return getStoredSession(ownerId);
+  }
+
+  private _saveSession(session: string, hass: HomeAssistant): void {
+    const ownerId = hass.user?.id ?? null;
+    this._ingressSession = session;
+    this._ingressSessionUserId = ownerId;
+    storeSession(session, ownerId);
+    setIngressCookie(session);
   }
 
   private async _ensureIngressSession(
     slug: string,
     hass: HomeAssistant,
   ): Promise<string | null> {
-    const existingSession = this._ingressSession ?? getStoredSession();
+    const existingSession = this._getCachedSession(hass);
     if (existingSession) {
       try {
         await hass.callWS({
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
-        this._ingressSession = existingSession;
-        storeSession(existingSession);
-        setIngressCookie(existingSession);
+        this._saveSession(existingSession, hass);
         return existingSession;
       } catch {
         this._ingressSession = null;
+        this._ingressSessionUserId = null;
       }
     }
     return this._createIngressSession(slug, hass);
@@ -374,19 +423,18 @@ class DynamicIngressCard extends BaseElement {
   private async _refreshIngressSession(): Promise<string | null> {
     if (!this._hass) return null;
 
-    const existingSession = this._ingressSession ?? getStoredSession();
+    const existingSession = this._getCachedSession(this._hass);
     if (existingSession) {
       try {
         await this._hass.callWS({
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
-        this._ingressSession = existingSession;
-        storeSession(existingSession);
-        setIngressCookie(existingSession);
+        this._saveSession(existingSession, this._hass);
         return existingSession;
       } catch {
         this._ingressSession = null;
+        this._ingressSessionUserId = null;
       }
     }
 
@@ -405,9 +453,7 @@ class DynamicIngressCard extends BaseElement {
         type: "supervisor/api",
       });
       if (resp?.session) {
-        this._ingressSession = resp.session;
-        storeSession(resp.session);
-        setIngressCookie(resp.session);
+        this._saveSession(resp.session, this._hass);
         return resp.session;
       }
     } catch {
@@ -433,9 +479,9 @@ class DynamicIngressCard extends BaseElement {
 
     // Direct Ingress URL (/api/hassio_ingress/...)
     if (localTarget.startsWith("/api/hassio_ingress/")) {
+      this._addonSlug = null;
       await this._refreshIngressSession();
       if (seq !== this._resolveSeq) return;
-      this._addonSlug = null;
       const base = localTarget.replace(/\/+$/, "");
       const resolvedUrl = `${base}/`;
       if (this._currentSrc !== resolvedUrl) {
@@ -702,7 +748,7 @@ class DynamicIngressCard extends BaseElement {
         }
       </style>
       <ha-card>
-        <strong>Ingress Card Error:</strong> ${message}
+        <strong>Ingress Card Error:</strong> ${escapeHtml(message)}
       </ha-card>
     `;
   }

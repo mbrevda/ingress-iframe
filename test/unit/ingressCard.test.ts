@@ -293,12 +293,15 @@ void describe("DynamicIngressCard", () => {
     await delay(0);
     assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/direct123/"));
 
-    // Simulate transient failure on add-on resolution, then recovery to same URL
-    let shouldFail = true;
+    // Render addon456 first, then fail and recover the exact same URL
+    let shouldFail = false;
     card.hass = createMockHass((params) => {
       calls.push(params);
       if (shouldFail) {
-        return Promise.reject({code: "unknown_error", message: "Temporary"});
+        return Promise.reject({
+          code: "unknown_error",
+          message: "<img src=x onerror=alert(1)>",
+        });
       }
       if (params.type === "supervisor/ingress/info") {
         return Promise.resolve({
@@ -314,12 +317,67 @@ void describe("DynamicIngressCard", () => {
 
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     await delay(0);
-    assert.ok(shadow.innerHTML.includes("Temporary"));
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/addon456/"));
+
+    shouldFail = true;
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"));
+    assert.ok(!shadow.innerHTML.includes("<img"));
 
     shouldFail = false;
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     await delay(0);
     assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/addon456/"));
     card.disconnectedCallback();
+  });
+
+  void it("does not reuse cached session across different Home Assistant users", async () => {
+    const callsUserA: Record<string, unknown>[] = [];
+    const cardA = createTestCard();
+    cardA.card.setConfig({
+      type: "custom:ingress-card",
+      url: "/5c53de3b_esphome",
+    });
+    const hassA = createMockHass((params) => {
+      callsUserA.push(params);
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      return Promise.resolve({session: "session-user-a"});
+    });
+    hassA.user = {id: "user-a"};
+    cardA.card.hass = hassA;
+    await delay(0);
+    cardA.card.disconnectedCallback();
+
+    const callsUserB: Record<string, unknown>[] = [];
+    const cardB = createTestCard();
+    cardB.card.setConfig({
+      type: "custom:ingress-card",
+      url: "/5c53de3b_esphome",
+    });
+    const hassB = createMockHass((params) => {
+      callsUserB.push(params);
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      return Promise.resolve({session: "session-user-b"});
+    });
+    hassB.user = {id: "user-b"};
+    cardB.card.hass = hassB;
+    await delay(0);
+    cardB.card.disconnectedCallback();
+
+    assert.deepEqual(callsUserB, [
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/info"},
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+    ]);
   });
 });
