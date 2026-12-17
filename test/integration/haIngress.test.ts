@@ -952,52 +952,143 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
 
       await hold.started;
 
-      // Switch card.hass to non-admin user while admin's validate_session is still in flight
-      await page.evaluate((newUserId: string) => {
-        const findInShadows = (
-          root: Document | ShadowRoot,
-          selector: string,
-        ): Element | null => {
-          const direct = root.querySelector(selector);
-          if (direct) return direct;
-          for (const el of root.querySelectorAll("*")) {
-            if (el.shadowRoot) {
-              const nested = findInShadows(el.shadowRoot, selector);
-              if (nested) return nested;
+      // Switch card.hass to a real non-admin WebSocket session while admin's validate_session is in flight
+      await page.evaluate(
+        async ({
+          accessToken,
+          hassUrl,
+          newUserId,
+        }: {
+          accessToken: string;
+          hassUrl: string;
+          newUserId: string;
+        }) => {
+          const wsUrl = `${hassUrl.replace(/^http/, "ws")}/api/websocket`;
+          const ws = new WebSocket(wsUrl);
+          const {
+            promise: ready,
+            reject: failReady,
+            resolve: markReady,
+          } = Promise.withResolvers<undefined>();
+          let nextId = 1;
+          const pending = new Map<
+            number,
+            {reject: (err: unknown) => void; resolve: (val: unknown) => void}
+          >();
+
+          ws.addEventListener("error", () => {
+            failReady(new Error("User B WebSocket failed"));
+          });
+          ws.addEventListener("message", (event) => {
+            const msg = JSON.parse(String(event.data)) as {
+              error?: unknown;
+              id?: number;
+              result?: unknown;
+              success?: boolean;
+              type: string;
+            };
+            if (msg.type === "auth_required") {
+              ws.send(
+                JSON.stringify({access_token: accessToken, type: "auth"}),
+              );
+              return;
             }
-          }
-          return null;
-        };
-        const card = findInShadows(document, "ingress-card") as
-          | (Element & {
-              _hass?: {user?: {id?: string}; [key: string]: unknown};
-              hass: {user?: {id?: string}; [key: string]: unknown};
-            })
-          | null;
-        if (card?._hass) {
-          card.hass = {
-            ...card._hass,
-            callWS: (): Promise<never> =>
-              Promise.withResolvers<never>().promise,
-            user: {id: newUserId},
+            if (msg.type === "auth_ok") {
+              markReady(undefined);
+              return;
+            }
+            if (msg.type === "result" && typeof msg.id === "number") {
+              const entry = pending.get(msg.id);
+              if (!entry) return;
+              pending.delete(msg.id);
+              if (msg.success) {
+                entry.resolve(msg.result);
+              } else {
+                entry.reject(msg.error);
+              }
+            }
+          });
+          await ready;
+
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
           };
-        }
-      }, nonAdminUserId);
+          const card = findInShadows(document, "ingress-card") as
+            | (Element & {
+                _hass?: {user?: {id?: string}; [key: string]: unknown};
+                hass: {user?: {id?: string}; [key: string]: unknown};
+              })
+            | null;
+          if (card?._hass) {
+            card.hass = {
+              ...card._hass,
+              callWS: (params: Record<string, unknown>): Promise<unknown> => {
+                const {promise, reject, resolve} =
+                  Promise.withResolvers<unknown>();
+                const id = nextId;
+                nextId += 1;
+                pending.set(id, {reject, resolve});
+                ws.send(JSON.stringify({id, ...params}));
+                return promise;
+              },
+              user: {id: newUserId},
+            };
+          }
+        },
+        {
+          accessToken: userTokens.access_token,
+          hassUrl: HA_URL,
+          newUserId: nonAdminUserId,
+        },
+      );
 
       hold.release();
       const staleRefreshResult = await refreshPromise;
       assert.equal(staleRefreshResult, null);
 
-      const storedAfterSwitch = await page.evaluate(() =>
-        globalThis.sessionStorage.getItem("ingress_session"),
+      // Reload the iframe so it fetches /api/hassio_ingress/... with the active cookie
+      // and confirm the proxied add-on receives nonAdminUserId (never adminUserId)
+      const proxiedHandle = await page.waitForFunction(
+        (expectedUserId: string) => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          if (!iframe?.contentWindow) return null;
+          const body = iframe.contentDocument?.body?.textContent?.trim() ?? "";
+          if (body.includes(expectedUserId)) return body;
+          iframe.contentWindow.location.reload();
+          return null;
+        },
+        nonAdminUserId,
+        {timeout: 15_000},
       );
-      assert.ok(storedAfterSwitch);
-      const parsedStored = JSON.parse(storedAfterSwitch) as {
-        session: string;
-        userId: string;
-      };
-      assert.equal(parsedStored.userId, adminUserId);
-      assert.notEqual(parsedStored.userId, nonAdminUserId);
+      const proxiedBody = (await proxiedHandle.jsonValue()) ?? "";
+      assert.ok(proxiedBody.includes(nonAdminUserId));
+      assert.ok(!proxiedBody.includes(adminUserId));
     } catch (err) {
       anyFailure = true;
       throw err;
