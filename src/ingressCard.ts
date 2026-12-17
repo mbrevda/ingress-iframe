@@ -150,20 +150,34 @@ function storeSession(session: string, ownerId: string | null): void {
   }
 }
 
-function setIngressCookie(session: string): void {
+function writeCookie(cookieStr: string): void {
   if (typeof document === "undefined") return;
-  const isHttps =
-    typeof location !== "undefined" && location.protocol === "https:";
-  const cookieStr = `ingress_session=${session};path=/api/hassio_ingress/;SameSite=Strict${
-    isHttps ? ";Secure" : ""
-  }`;
-
   const desc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
   if (desc?.set) {
     desc.set.call(document, cookieStr);
   } else {
     Reflect.set(document, "cookie", cookieStr);
   }
+}
+
+function setIngressCookie(session: string): void {
+  const isHttps =
+    typeof location !== "undefined" && location.protocol === "https:";
+  writeCookie(
+    `ingress_session=${session};path=/api/hassio_ingress/;SameSite=Strict${
+      isHttps ? ";Secure" : ""
+    }`,
+  );
+}
+
+function clearIngressCookie(): void {
+  const isHttps =
+    typeof location !== "undefined" && location.protocol === "https:";
+  writeCookie(
+    `ingress_session=;path=/api/hassio_ingress/;Max-Age=0;SameSite=Strict${
+      isHttps ? ";Secure" : ""
+    }`,
+  );
 }
 
 function resolveGridOptions(config?: IngressCardConfig): {
@@ -381,13 +395,16 @@ class DynamicIngressCard extends BaseElement {
 
   private _getCachedSession(hass: HomeAssistant): string | null {
     const ownerId = hass.user?.id ?? null;
+    if (!ownerId) {
+      this._ingressSession = null;
+      this._ingressSessionUserId = null;
+      return null;
+    }
     if (this._ingressSession && this._ingressSessionUserId === ownerId) {
       return this._ingressSession;
     }
-    if (this._ingressSessionUserId !== ownerId) {
-      this._ingressSession = null;
-      this._ingressSessionUserId = null;
-    }
+    this._ingressSession = null;
+    this._ingressSessionUserId = null;
     return getStoredSession(ownerId);
   }
 
@@ -459,6 +476,7 @@ class DynamicIngressCard extends BaseElement {
     } catch {
       // Non-fatal background refresh for direct ingress URLs
     }
+    clearIngressCookie();
     return null;
   }
 
@@ -785,5 +803,11 @@ class DynamicIngressCard extends BaseElement {
   }
 }
 
-export {DynamicIngressCard, formatError, resolveGridOptions, setIngressCookie};
+export {
+  DynamicIngressCard,
+  clearIngressCookie,
+  formatError,
+  resolveGridOptions,
+  setIngressCookie,
+};
 export type {AddonInfo, GridOptions, HomeAssistant, IngressCardConfig};

@@ -4,6 +4,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {
   DynamicIngressCard,
   type HomeAssistant,
+  clearIngressCookie,
   formatError,
   setIngressCookie,
 } from "#src/ingressCard.ts";
@@ -24,6 +25,7 @@ function createTestCard(): {
 
 function createMockHass(
   handler: (params: {type: string; [key: string]: unknown}) => Promise<unknown>,
+  userId: string | null = "user-1",
 ): HomeAssistant {
   return {
     callWS: <T>(params: {type: string; [key: string]: unknown}): Promise<T> =>
@@ -34,6 +36,7 @@ function createMockHass(
           /* empty */
         }),
     },
+    ...(userId ? {user: {id: userId}} : {}),
   };
 }
 
@@ -379,5 +382,36 @@ void describe("DynamicIngressCard", () => {
       {slug: "5c53de3b_esphome", type: "supervisor/ingress/info"},
       {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
     ]);
+  });
+
+  void it("does not reuse cached session when hass.user.id is missing", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const {card, refreshSession} = createTestCard();
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      calls.push(params);
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/abc/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      return Promise.resolve({session: "anon-tok"});
+    }, null);
+    await delay(0);
+
+    await refreshSession();
+    assert.deepEqual(calls, [
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/info"},
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+      {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
+    ]);
+    card.disconnectedCallback();
+  });
+
+  void it("handles clearIngressCookie safely in node environment", () => {
+    assert.doesNotThrow(() => {
+      clearIngressCookie();
+    });
   });
 });
