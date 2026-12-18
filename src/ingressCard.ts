@@ -48,6 +48,7 @@ type AddonInfo = {
 
 type HomeAssistant = {
   panels?: Record<string, HassPanelInfo>;
+  user?: {id?: string};
   connection: {
     subscribeMessage: <T>(
       callback: (result: T) => void,
@@ -58,6 +59,8 @@ type HomeAssistant = {
     type: string;
     endpoint?: string;
     method?: string;
+    slug?: string;
+    session?: string;
     [key: string]: unknown;
   }) => Promise<T>;
 };
@@ -73,19 +76,109 @@ const BaseElement =
     ? HTMLElement
     : (class {} as unknown as typeof HTMLElement);
 
-function setIngressCookie(session: string): void {
-  if (typeof document === "undefined") return;
-  const isHttps =
-    typeof location !== "undefined" && location.protocol === "https:";
-  const cookieStr = `ingress_session=${session};path=/api/hassio_ingress/;SameSite=Strict${
-    isHttps ? ";Secure" : ""
-  }`;
+function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof (err as {message: unknown}).message === "string"
+  ) {
+    return (err as {message: string}).message;
+  }
+  return String(err);
+}
 
+function isUnknownCommandError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as {code: unknown}).code === "unknown_command"
+  );
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function writeCookie(cookieStr: string): void {
+  if (typeof document === "undefined") return;
   const desc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
   if (desc?.set) {
     desc.set.call(document, cookieStr);
   } else {
     Reflect.set(document, "cookie", cookieStr);
+  }
+}
+
+function setIngressCookie(session: string): void {
+  const isHttps =
+    typeof location !== "undefined" && location.protocol === "https:";
+  writeCookie(
+    `ingress_session=${session};path=/api/hassio_ingress/;SameSite=Strict${
+      isHttps ? ";Secure" : ""
+    }`,
+  );
+}
+
+function clearIngressCookie(): void {
+  const isHttps =
+    typeof location !== "undefined" && location.protocol === "https:";
+  writeCookie(
+    `ingress_session=;path=/api/hassio_ingress/;Max-Age=0;SameSite=Strict${
+      isHttps ? ";Secure" : ""
+    }`,
+  );
+}
+
+const SESSION_STORAGE_KEY = "ingress_session";
+
+function getStoredSession(ownerId: string | null): string | null {
+  if (!ownerId) return null;
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "session" in parsed &&
+      "userId" in parsed &&
+      typeof (parsed as {session: unknown}).session === "string" &&
+      (parsed as {session: string}).session.length > 0
+    ) {
+      if ((parsed as {userId: unknown}).userId === ownerId) {
+        return (parsed as {session: string}).session;
+      }
+      clearIngressCookie();
+    }
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function storeSession(session: string, ownerId: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (!ownerId) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({session, userId: ownerId}),
+    );
+  } catch {
+    // Ignore storage errors in restricted contexts
   }
 }
 
@@ -124,6 +217,48 @@ function resolveGridOptions(config?: IngressCardConfig): {
   };
 }
 
+async function getAddonInfo(
+  slug: string,
+  hass: HomeAssistant,
+): Promise<AddonInfo | null> {
+  try {
+    return await hass.callWS<AddonInfo>({
+      slug,
+      type: "supervisor/ingress/info",
+    });
+  } catch (err: unknown) {
+    if (!isUnknownCommandError(err)) throw err;
+  }
+
+  // Backwards-compatible fallback for Home Assistant versions before 2026.12
+  try {
+    return await hass.callWS<AddonInfo>({
+      endpoint: `/addons/${slug}/info`,
+      method: "get",
+      type: "supervisor/api",
+    });
+  } catch {
+    const list = await hass.callWS<{addons?: AddonInfo[]}>({
+      endpoint: "/addons",
+      method: "get",
+      type: "supervisor/api",
+    });
+    const found = list?.addons?.find(
+      (a) =>
+        (typeof a.slug === "string" &&
+          a.slug.toLowerCase() === slug.toLowerCase()) ||
+        (typeof a.name === "string" &&
+          a.name.toLowerCase() === slug.toLowerCase()),
+    );
+    if (!found?.slug) return null;
+    return hass.callWS<AddonInfo>({
+      endpoint: `/addons/${found.slug}/info`,
+      method: "get",
+      type: "supervisor/api",
+    });
+  }
+}
+
 class DynamicIngressCard extends BaseElement {
   public static getConfigElement(): HTMLElement {
     return document.createElement("ingress-card-editor");
@@ -137,6 +272,12 @@ class DynamicIngressCard extends BaseElement {
   private _hass?: HomeAssistant;
   private _initialized = false;
   private _currentSrc: string | null = null;
+  private _addonSlug: string | null = null;
+  private _ingressSession: string | null = null;
+  private _ingressSessionUserId: string | null = null;
+  private _isIngressTarget = false;
+  private _initGen = 0;
+  private _resolveSeq = 0;
   private _unsubTemplate: (() => void) | null = null;
   private _refreshInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -161,7 +302,24 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public set hass(hass: HomeAssistant) {
+    const prevHass = this._hass;
+    const prevUserId = prevHass?.user?.id ?? null;
+    const nextUserId = hass?.user?.id ?? null;
+    const userChanged = prevUserId !== nextUserId;
     this._hass = hass;
+    if (userChanged) {
+      this._ingressSession = null;
+      this._ingressSessionUserId = null;
+      if (prevHass) {
+        clearIngressCookie();
+        this._currentSrc = null;
+        if (this.shadowRoot) this.shadowRoot.innerHTML = "";
+      }
+      if (this._initialized && hass && this._config) {
+        this._init(hass);
+        return;
+      }
+    }
     if (!this._initialized && hass && this._config) {
       this._initialized = true;
       this._init(hass);
@@ -190,7 +348,23 @@ class DynamicIngressCard extends BaseElement {
     this._initialized = false;
   }
 
+  private _startKeepAlive(): void {
+    if (!this._refreshInterval) {
+      this._refreshInterval = setInterval(() => {
+        void this._refreshIngressSession();
+      }, KEEP_ALIVE_INTERVAL_MS);
+    }
+  }
+
+  private _stopKeepAlive(): void {
+    if (this._refreshInterval) {
+      clearInterval(this._refreshInterval);
+      this._refreshInterval = null;
+    }
+  }
+
   private _init(hass: HomeAssistant): void {
+    const gen = (this._initGen += 1);
     if (this._unsubTemplate) {
       this._unsubTemplate();
       this._unsubTemplate = null;
@@ -201,6 +375,8 @@ class DynamicIngressCard extends BaseElement {
     );
 
     if (!rawTarget) {
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
       this._renderPlaceholder();
       return;
     }
@@ -209,42 +385,171 @@ class DynamicIngressCard extends BaseElement {
       hass.connection
         .subscribeMessage<string>(
           (msg) => {
+            if (gen !== this._initGen) return;
             void this._resolveAndLoad(msg, hass);
           },
           {template: rawTarget, type: "render_template"},
         )
         .then((unsub) => {
+          if (gen !== this._initGen) {
+            unsub();
+            return;
+          }
           this._unsubTemplate = unsub;
         })
         .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err);
-          this._showError(`Template render error: ${message}`);
+          if (gen !== this._initGen) return;
+          this._showError(`Template render error: ${formatError(err)}`);
         });
     } else {
       void this._resolveAndLoad(rawTarget, hass);
     }
-
-    if (!this._refreshInterval) {
-      this._refreshInterval = setInterval(() => {
-        void this._refreshIngressSession();
-      }, KEEP_ALIVE_INTERVAL_MS);
-    }
   }
 
-  private async _refreshIngressSession(): Promise<string | null> {
-    if (!this._hass) return null;
+  private async _createIngressSession(
+    slug: string,
+    hass: HomeAssistant,
+  ): Promise<string | null> {
+    const ownerId = hass.user?.id ?? null;
+    let resp: {session?: string} | null = null;
     try {
-      const resp = await this._hass.callWS<{session?: string}>({
+      resp = await hass.callWS<{session?: string}>({
+        slug,
+        type: "supervisor/ingress/session",
+      });
+    } catch (err: unknown) {
+      if (!isUnknownCommandError(err)) throw err;
+      resp = await hass.callWS<{session?: string}>({
         endpoint: "/ingress/session",
         method: "post",
         type: "supervisor/api",
       });
+    }
+
+    if (resp?.session) {
+      if (!this._saveSession(resp.session, hass, ownerId)) return null;
+      return resp.session;
+    }
+    return null;
+  }
+
+  private _getCachedSession(hass: HomeAssistant): string | null {
+    const ownerId = hass.user?.id ?? null;
+    if (!ownerId) {
+      this._ingressSession = null;
+      this._ingressSessionUserId = null;
+      return null;
+    }
+    if (this._ingressSession && this._ingressSessionUserId === ownerId) {
+      return this._ingressSession;
+    }
+    this._ingressSession = null;
+    this._ingressSessionUserId = null;
+    return getStoredSession(ownerId);
+  }
+
+  private _isSameAuthContext(
+    hassRef: HomeAssistant,
+    expectedOwnerId: string | null,
+  ): boolean {
+    if (!this._hass) return true;
+    const currentOwnerId = this._hass.user?.id ?? null;
+    return (
+      this._hass.connection === hassRef.connection &&
+      currentOwnerId === expectedOwnerId
+    );
+  }
+
+  private _saveSession(
+    session: string,
+    hass: HomeAssistant,
+    expectedOwnerId: string | null = hass.user?.id ?? null,
+  ): boolean {
+    if (!this._isSameAuthContext(hass, expectedOwnerId)) return false;
+    this._ingressSession = session;
+    this._ingressSessionUserId = expectedOwnerId;
+    storeSession(session, expectedOwnerId);
+    setIngressCookie(session);
+    return true;
+  }
+
+  private async _ensureIngressSession(
+    slug: string,
+    hass: HomeAssistant,
+  ): Promise<string | null> {
+    const ownerId = hass.user?.id ?? null;
+    const existingSession = this._getCachedSession(hass);
+    if (existingSession) {
+      try {
+        await hass.callWS({
+          session: existingSession,
+          type: "supervisor/ingress/validate_session",
+        });
+        if (!this._saveSession(existingSession, hass, ownerId)) return null;
+        return existingSession;
+      } catch {
+        this._ingressSession = null;
+        this._ingressSessionUserId = null;
+      }
+    }
+    return this._createIngressSession(slug, hass);
+  }
+
+  private async _refreshIngressSession(): Promise<string | null> {
+    if (!this._isIngressTarget) return null;
+    const hassRef = this._hass;
+    if (!hassRef) return null;
+    const resolveSeqAtStart = this._resolveSeq;
+    const ownerId = hassRef.user?.id ?? null;
+    const isStaleContext = (): boolean =>
+      !this._isSameAuthContext(hassRef, ownerId);
+
+    const existingSession = this._getCachedSession(hassRef);
+    if (existingSession) {
+      try {
+        await hassRef.callWS({
+          session: existingSession,
+          type: "supervisor/ingress/validate_session",
+        });
+        if (!this._saveSession(existingSession, hassRef, ownerId)) return null;
+        return existingSession;
+      } catch {
+        this._ingressSession = null;
+        this._ingressSessionUserId = null;
+      }
+    }
+
+    if (isStaleContext()) return null;
+
+    if (this._addonSlug) {
+      try {
+        const session = await this._createIngressSession(
+          this._addonSlug,
+          hassRef,
+        );
+        if (session) return session;
+      } catch {
+        // Fall through to clear stale cookie only if context and resolution are unchanged
+      }
+      if (!isStaleContext() && resolveSeqAtStart === this._resolveSeq) {
+        clearIngressCookie();
+      }
+      return null;
+    }
+
+    try {
+      const resp = await hassRef.callWS<{session?: string}>({
+        endpoint: "/ingress/session",
+        method: "post",
+        type: "supervisor/api",
+      });
+      if (isStaleContext()) return null;
       if (resp?.session) {
-        setIngressCookie(resp.session);
+        if (!this._saveSession(resp.session, hassRef, ownerId)) return null;
         return resp.session;
       }
     } catch {
-      // Non-fatal background refresh
+      // Non-fatal background refresh for direct ingress URLs; do not evict shared cookies
     }
     return null;
   }
@@ -253,7 +558,12 @@ class DynamicIngressCard extends BaseElement {
     target: string,
     hass: HomeAssistant,
   ): Promise<void> {
+    const seq = (this._resolveSeq += 1);
+
     if (!target) {
+      this._addonSlug = null;
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
       this._renderPlaceholder();
       return;
     }
@@ -263,7 +573,11 @@ class DynamicIngressCard extends BaseElement {
 
     // Direct Ingress URL (/api/hassio_ingress/...)
     if (localTarget.startsWith("/api/hassio_ingress/")) {
+      this._addonSlug = null;
+      this._isIngressTarget = true;
+      this._startKeepAlive();
       await this._refreshIngressSession();
+      if (seq !== this._resolveSeq) return;
       const base = localTarget.replace(/\/+$/, "");
       const resolvedUrl = `${base}/`;
       if (this._currentSrc !== resolvedUrl) {
@@ -275,40 +589,14 @@ class DynamicIngressCard extends BaseElement {
 
     const addonMatch = extractAddonSlug(localTarget, hass.panels);
     let resolvedUrl = localTarget;
+    let resolvedSlug: string | null = null;
 
     if (addonMatch) {
+      this._isIngressTarget = true;
+      this._startKeepAlive();
       try {
-        await this._refreshIngressSession();
-
-        let info: AddonInfo | null = null;
-        try {
-          info = await hass.callWS<AddonInfo>({
-            endpoint: `/addons/${addonMatch.addonSlug}/info`,
-            method: "get",
-            type: "supervisor/api",
-          });
-        } catch {
-          // If direct addon slug failed, fallback to querying /addons list
-          const list = await hass.callWS<{addons?: AddonInfo[]}>({
-            endpoint: "/addons",
-            method: "get",
-            type: "supervisor/api",
-          });
-          const found = list?.addons?.find(
-            (a) =>
-              (typeof a.slug === "string" &&
-                a.slug.toLowerCase() === addonMatch.addonSlug.toLowerCase()) ||
-              (typeof a.name === "string" &&
-                a.name.toLowerCase() === addonMatch.addonSlug.toLowerCase()),
-          );
-          if (found?.slug) {
-            info = await hass.callWS<AddonInfo>({
-              endpoint: `/addons/${found.slug}/info`,
-              method: "get",
-              type: "supervisor/api",
-            });
-          }
-        }
+        const info = await getAddonInfo(addonMatch.addonSlug, hass);
+        if (seq !== this._resolveSeq) return;
 
         if (!info?.ingress_url) {
           this._showError(
@@ -317,17 +605,28 @@ class DynamicIngressCard extends BaseElement {
           return;
         }
 
+        resolvedSlug = info.slug ?? addonMatch.addonSlug;
+        const session = await this._ensureIngressSession(resolvedSlug, hass);
+        if (seq !== this._resolveSeq) return;
+        if (!session) return;
+
         const baseIngress = info.ingress_url.replace(/\/+$/, "");
         resolvedUrl = addonMatch.subpath
           ? `${baseIngress}${addonMatch.subpath}`
           : `${baseIngress}/`;
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        this._showError(`Failed to establish Ingress session: ${message}`);
+        if (seq !== this._resolveSeq) return;
+        this._showError(
+          `Failed to establish Ingress session: ${formatError(err)}`,
+        );
         return;
       }
+    } else {
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
     }
 
+    this._addonSlug = resolvedSlug;
     if (this._currentSrc !== resolvedUrl) {
       this._currentSrc = resolvedUrl;
       this._renderIframe(resolvedUrl);
@@ -535,6 +834,7 @@ class DynamicIngressCard extends BaseElement {
   }
 
   private _showError(message: string): void {
+    this._currentSrc = null;
     if (!this.shadowRoot) return;
     this.shadowRoot.innerHTML = `
       <style>
@@ -550,7 +850,7 @@ class DynamicIngressCard extends BaseElement {
         }
       </style>
       <ha-card>
-        <strong>Ingress Card Error:</strong> ${message}
+        <strong>Ingress Card Error:</strong> ${escapeHtml(message)}
       </ha-card>
     `;
   }
@@ -587,5 +887,11 @@ class DynamicIngressCard extends BaseElement {
   }
 }
 
-export {DynamicIngressCard, resolveGridOptions, setIngressCookie};
+export {
+  DynamicIngressCard,
+  clearIngressCookie,
+  formatError,
+  resolveGridOptions,
+  setIngressCookie,
+};
 export type {AddonInfo, GridOptions, HomeAssistant, IngressCardConfig};

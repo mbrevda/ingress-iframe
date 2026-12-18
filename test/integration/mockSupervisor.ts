@@ -9,12 +9,15 @@ import {promisify} from "node:util";
 
 type RecordedRequest = {method: string; url: string};
 
+type ValidateHold = {release: () => void; started: Promise<undefined>};
+
 type MockSupervisorHandle = {
   close: () => Promise<void>;
+  holdNextValidate: () => ValidateHold;
   port: number;
   requests: RecordedRequest[];
   url: string;
-  validSessions: Set<string>;
+  validSessions: Map<string, string>;
 };
 
 const ADDON_SLUG = "5c53de3b_esphome";
@@ -24,22 +27,32 @@ const ADMIN_INGRESS_TOKEN = "admin-ingress-token";
 
 function buildAddonInfo(slug: string, name: string, token: string): unknown {
   return {
+    advanced: false,
     apparmor: "default",
     arch: ["amd64"],
     audio: false,
+    audio_input: null,
+    audio_output: null,
     auth_api: false,
     auto_update: false,
     available: true,
     boot: "auto",
+    boot_config: "auto",
+    build: false,
     changelog: false,
     description: name,
+    detached: false,
     devices: [],
     devicetree: false,
+    discovery: [],
+    dns: [],
     docker_api: false,
     documentation: false,
     full_access: false,
     gpio: false,
     hassio_api: false,
+    hassio_role: "default",
+    homeassistant: null,
     homeassistant_api: false,
     host_dbus: false,
     host_ipc: false,
@@ -55,22 +68,35 @@ function buildAddonInfo(slug: string, name: string, token: string): unknown {
     ingress_url: `/api/hassio_ingress/${token}/`,
     ip_address: "172.30.33.1",
     kernel_modules: false,
+    log_format: "raw",
     logo: false,
+    long_description: null,
     machine: [],
     name,
     network: {},
+    network_description: null,
     options: {},
-    ports: {},
     privileged: [],
     protected: true,
+    rating: 5,
     readme: false,
+    repository: slug.split("_")[0] ?? "local",
     schema: [],
-    services_role: {},
+    services: [],
+    signed: true,
     slug,
     stage: "stable",
+    startup: "application",
     state: "started",
+    stdin: false,
+    supervisor_api: false,
+    supervisor_role: "default",
+    system_managed: false,
+    system_managed_config_entry: null,
     translations: {},
     uart: false,
+    udev: false,
+    update_available: false,
     url: null,
     usb: false,
     version: "2026.1.0",
@@ -283,10 +309,11 @@ function handleIngressProxy(
   req: IncomingMessage,
   res: ServerResponse,
   path: string,
-  validSessions: Set<string>,
+  validSessions: Map<string, string>,
 ): void {
   const sessionCookie = extractCookie(req.headers.cookie, "ingress_session");
-  if (!sessionCookie || !validSessions.has(sessionCookie)) {
+  const userId = sessionCookie ? validSessions.get(sessionCookie) : undefined;
+  if (!userId) {
     sendJson(res, 401, {message: "Invalid ingress session", result: "error"});
     return;
   }
@@ -297,7 +324,7 @@ function handleIngressProxy(
   sendHtml(
     res,
     200,
-    `<!doctype html><html><body><h1>${label}</h1></body></html>`,
+    `<!doctype html><html><body><h1>${label}</h1><p>${userId}</p></body></html>`,
   );
 }
 
@@ -305,8 +332,12 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   requests: RecordedRequest[],
-  validSessions: Set<string>,
+  validSessions: Map<string, string>,
   nextSessionId: () => string,
+  consumeValidateHold: () => {
+    gate: Promise<undefined>;
+    notifyStarted: () => void;
+  } | null,
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   const rawUrl = req.url ?? "/";
@@ -329,13 +360,18 @@ async function handleRequest(
         ? body.user_id
         : "anonymous";
     const session = `${nextSessionId()}-${userId}`;
-    validSessions.add(session);
+    validSessions.set(session, userId);
     sendJson(res, 200, {data: {session}, result: "ok"});
     return;
   }
 
   if (method === "POST" && path === "/ingress/validate_session") {
     const body = await readJsonBody(req);
+    const hold = consumeValidateHold();
+    if (hold) {
+      hold.notifyStarted();
+      await hold.gate;
+    }
     const session = typeof body.session === "string" ? body.session : "";
     if (!session || !validSessions.has(session)) {
       sendJson(res, 401, {message: "Invalid session", result: "error"});
@@ -369,15 +405,43 @@ async function startMockSupervisor(
   host = "127.0.0.1",
 ): Promise<MockSupervisorHandle> {
   const requests: RecordedRequest[] = [];
-  const validSessions = new Set<string>();
+  const validSessions = new Map<string, string>();
   let counter = 0;
   const nextSessionId = (): string => {
     counter += 1;
     return `mock-session-${counter}`;
   };
 
+  let pendingValidateHold: {
+    gate: Promise<undefined>;
+    notifyStarted: () => void;
+  } | null = null;
+
+  const holdNextValidate = (): ValidateHold => {
+    const {promise: started, resolve: notifyStarted} =
+      Promise.withResolvers<undefined>();
+    const {promise: gate, resolve: releaseGate} =
+      Promise.withResolvers<undefined>();
+    pendingValidateHold = {
+      gate,
+      notifyStarted: (): void => {
+        notifyStarted(undefined);
+      },
+    };
+    return {
+      release: () => {
+        releaseGate(undefined);
+      },
+      started,
+    };
+  };
+
   const server: Server = createServer((req, res) => {
-    void handleRequest(req, res, requests, validSessions, nextSessionId);
+    void handleRequest(req, res, requests, validSessions, nextSessionId, () => {
+      const hold = pendingValidateHold;
+      pendingValidateHold = null;
+      return hold;
+    });
   });
 
   server.listen(port, host);
@@ -390,6 +454,7 @@ async function startMockSupervisor(
 
   return {
     close: () => closeServer(),
+    holdNextValidate,
     port: actualPort,
     requests,
     url: `http://${host}:${actualPort}`,
