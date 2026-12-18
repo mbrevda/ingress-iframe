@@ -28,6 +28,7 @@
     "lint": "oxfmt --check && oxlint",
     "lint:fix": "oxfmt --write && oxlint --fix --fix-suggestions && oxfmt --write",
     "test": "TZ=UTC node --test --experimental-test-module-mocks \"test/unit/**/*.test.ts\"",
+    "test:integration": "TZ=UTC node --test \"test/integration/**/*.test.ts\"",
     "prepare": "lefthook install || true"
   },
   "devDependencies": {
@@ -37,6 +38,7 @@
     "oxfmt": "0.62.0",
     "oxlint": "1.77.0",
     "oxlint-tsgolint": "7.0.2001",
+    "playwright": "1.66.0",
     "typescript": "7.0.2"
   },
   "engines": {
