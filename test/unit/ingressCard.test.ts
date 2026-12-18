@@ -759,4 +759,82 @@ void describe("DynamicIngressCard", () => {
     );
     assert.ok(!shadow.innerHTML.includes("<iframe"));
   });
+
+  void it("preserves pending session when hass updates for the same user and connection", async () => {
+    const {promise: gate, resolve: releaseCreate} =
+      Promise.withResolvers<undefined>();
+    const {card, shadow} = createTestCard();
+    const sharedConnection = {
+      subscribeMessage: (): Promise<() => void> =>
+        Promise.resolve(() => {
+          /* empty */
+        }),
+    };
+
+    const hass1: HomeAssistant = {
+      callWS: <T>(params: {
+        type: string;
+        [key: string]: unknown;
+      }): Promise<T> => {
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({
+            ingress_url: "/api/hassio_ingress/state123/",
+            slug: "5c53de3b_esphome",
+          } as T);
+        }
+        return gate.then(() => ({session: "same-user-tok"}) as T);
+      },
+      connection: sharedConnection,
+      user: {id: "user-1"},
+    };
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = hass1;
+    await delay(0);
+
+    // Simulate Lovelace entity state snapshot update for the same user & connection
+    card.hass = {...hass1};
+    releaseCreate(undefined);
+    await delay(0);
+
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/state123/"));
+    const stored = sessionStorage.getItem("ingress_session");
+    assert.ok(stored);
+    assert.deepEqual(JSON.parse(stored), {
+      session: "same-user-tok",
+      userId: "user-1",
+    });
+    card.disconnectedCallback();
+  });
+
+  void it("unmounts existing iframe on user switch and skips keep-alive for external URLs", async () => {
+    const {card, refreshSession, shadow} = createTestCard();
+    card.setConfig({type: "custom:ingress-card", url: "https://example.com"});
+    card.hass = createMockHass(
+      () => Promise.reject(new Error("Should not callWS for external URL")),
+      "user-a",
+    );
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("https://example.com"));
+    assert.equal(await refreshSession(), null);
+
+    // Switch to an async add-on card and verify user switch unmounts the iframe immediately
+    const {promise: gate, resolve: release} =
+      Promise.withResolvers<undefined>();
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return gate.then(() => ({
+          ingress_url: "/api/hassio_ingress/newtok/",
+          slug: "5c53de3b_esphome",
+        }));
+      }
+      return Promise.resolve({session: "tok-b"});
+    }, "user-b");
+    assert.equal(shadow.innerHTML, "");
+    release(undefined);
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/newtok/"));
+    card.disconnectedCallback();
+  });
 });

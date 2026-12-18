@@ -273,6 +273,8 @@ class DynamicIngressCard extends BaseElement {
   private _addonSlug: string | null = null;
   private _ingressSession: string | null = null;
   private _ingressSessionUserId: string | null = null;
+  private _isIngressTarget = false;
+  private _initGen = 0;
   private _resolveSeq = 0;
   private _unsubTemplate: (() => void) | null = null;
   private _refreshInterval: ReturnType<typeof setInterval> | null = null;
@@ -306,7 +308,11 @@ class DynamicIngressCard extends BaseElement {
     if (userChanged) {
       this._ingressSession = null;
       this._ingressSessionUserId = null;
-      if (prevHass) clearIngressCookie();
+      if (prevHass) {
+        clearIngressCookie();
+        this._currentSrc = null;
+        if (this.shadowRoot) this.shadowRoot.innerHTML = "";
+      }
       if (this._initialized && hass && this._config) {
         this._init(hass);
         return;
@@ -340,7 +346,23 @@ class DynamicIngressCard extends BaseElement {
     this._initialized = false;
   }
 
+  private _startKeepAlive(): void {
+    if (!this._refreshInterval) {
+      this._refreshInterval = setInterval(() => {
+        void this._refreshIngressSession();
+      }, KEEP_ALIVE_INTERVAL_MS);
+    }
+  }
+
+  private _stopKeepAlive(): void {
+    if (this._refreshInterval) {
+      clearInterval(this._refreshInterval);
+      this._refreshInterval = null;
+    }
+  }
+
   private _init(hass: HomeAssistant): void {
+    const gen = (this._initGen += 1);
     if (this._unsubTemplate) {
       this._unsubTemplate();
       this._unsubTemplate = null;
@@ -351,6 +373,8 @@ class DynamicIngressCard extends BaseElement {
     );
 
     if (!rawTarget) {
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
       this._renderPlaceholder();
       return;
     }
@@ -359,24 +383,24 @@ class DynamicIngressCard extends BaseElement {
       hass.connection
         .subscribeMessage<string>(
           (msg) => {
+            if (gen !== this._initGen) return;
             void this._resolveAndLoad(msg, hass);
           },
           {template: rawTarget, type: "render_template"},
         )
         .then((unsub) => {
+          if (gen !== this._initGen) {
+            unsub();
+            return;
+          }
           this._unsubTemplate = unsub;
         })
         .catch((err: unknown) => {
+          if (gen !== this._initGen) return;
           this._showError(`Template render error: ${formatError(err)}`);
         });
     } else {
       void this._resolveAndLoad(rawTarget, hass);
-    }
-
-    if (!this._refreshInterval) {
-      this._refreshInterval = setInterval(() => {
-        void this._refreshIngressSession();
-      }, KEEP_ALIVE_INTERVAL_MS);
     }
   }
 
@@ -422,18 +446,24 @@ class DynamicIngressCard extends BaseElement {
     return getStoredSession(ownerId);
   }
 
+  private _isSameAuthContext(
+    hassRef: HomeAssistant,
+    expectedOwnerId: string | null,
+  ): boolean {
+    if (!this._hass) return true;
+    const currentOwnerId = this._hass.user?.id ?? null;
+    return (
+      this._hass.connection === hassRef.connection &&
+      currentOwnerId === expectedOwnerId
+    );
+  }
+
   private _saveSession(
     session: string,
     hass: HomeAssistant,
     expectedOwnerId: string | null = hass.user?.id ?? null,
   ): boolean {
-    const currentOwnerId = (this._hass ?? hass).user?.id ?? null;
-    if (
-      (this._hass && this._hass !== hass) ||
-      currentOwnerId !== expectedOwnerId
-    ) {
-      return false;
-    }
+    if (!this._isSameAuthContext(hass, expectedOwnerId)) return false;
     this._ingressSession = session;
     this._ingressSessionUserId = expectedOwnerId;
     storeSession(session, expectedOwnerId);
@@ -453,9 +483,6 @@ class DynamicIngressCard extends BaseElement {
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
-        if (this._hass !== hass || (this._hass?.user?.id ?? null) !== ownerId) {
-          return null;
-        }
         if (!this._saveSession(existingSession, hass, ownerId)) return null;
         return existingSession;
       } catch {
@@ -467,11 +494,13 @@ class DynamicIngressCard extends BaseElement {
   }
 
   private async _refreshIngressSession(): Promise<string | null> {
+    if (!this._isIngressTarget) return null;
     const hassRef = this._hass;
     if (!hassRef) return null;
+    const resolveSeqAtStart = this._resolveSeq;
     const ownerId = hassRef.user?.id ?? null;
-    const isStaleUser = (): boolean =>
-      this._hass !== hassRef || (this._hass?.user?.id ?? null) !== ownerId;
+    const isStaleContext = (): boolean =>
+      !this._isSameAuthContext(hassRef, ownerId);
 
     const existingSession = this._getCachedSession(hassRef);
     if (existingSession) {
@@ -480,7 +509,6 @@ class DynamicIngressCard extends BaseElement {
           session: existingSession,
           type: "supervisor/ingress/validate_session",
         });
-        if (isStaleUser()) return null;
         if (!this._saveSession(existingSession, hassRef, ownerId)) return null;
         return existingSession;
       } catch {
@@ -489,7 +517,7 @@ class DynamicIngressCard extends BaseElement {
       }
     }
 
-    if (isStaleUser()) return null;
+    if (isStaleContext()) return null;
 
     if (this._addonSlug) {
       try {
@@ -499,9 +527,11 @@ class DynamicIngressCard extends BaseElement {
         );
         if (session) return session;
       } catch {
-        // Fall through to clear stale cookie
+        // Fall through to clear stale cookie only if context and resolution are unchanged
       }
-      if (!isStaleUser()) clearIngressCookie();
+      if (!isStaleContext() && resolveSeqAtStart === this._resolveSeq) {
+        clearIngressCookie();
+      }
       return null;
     }
 
@@ -511,15 +541,14 @@ class DynamicIngressCard extends BaseElement {
         method: "post",
         type: "supervisor/api",
       });
-      if (isStaleUser()) return null;
+      if (isStaleContext()) return null;
       if (resp?.session) {
         if (!this._saveSession(resp.session, hassRef, ownerId)) return null;
         return resp.session;
       }
     } catch {
-      // Non-fatal background refresh for direct ingress URLs
+      // Non-fatal background refresh for direct ingress URLs; do not evict shared cookies
     }
-    if (!isStaleUser()) clearIngressCookie();
     return null;
   }
 
@@ -531,6 +560,8 @@ class DynamicIngressCard extends BaseElement {
 
     if (!target) {
       this._addonSlug = null;
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
       this._renderPlaceholder();
       return;
     }
@@ -541,6 +572,8 @@ class DynamicIngressCard extends BaseElement {
     // Direct Ingress URL (/api/hassio_ingress/...)
     if (localTarget.startsWith("/api/hassio_ingress/")) {
       this._addonSlug = null;
+      this._isIngressTarget = true;
+      this._startKeepAlive();
       await this._refreshIngressSession();
       if (seq !== this._resolveSeq) return;
       const base = localTarget.replace(/\/+$/, "");
@@ -557,6 +590,8 @@ class DynamicIngressCard extends BaseElement {
     let resolvedSlug: string | null = null;
 
     if (addonMatch) {
+      this._isIngressTarget = true;
+      this._startKeepAlive();
       try {
         const info = await getAddonInfo(addonMatch.addonSlug, hass);
         if (seq !== this._resolveSeq) return;
@@ -569,8 +604,9 @@ class DynamicIngressCard extends BaseElement {
         }
 
         resolvedSlug = info.slug ?? addonMatch.addonSlug;
-        await this._ensureIngressSession(resolvedSlug, hass);
+        const session = await this._ensureIngressSession(resolvedSlug, hass);
         if (seq !== this._resolveSeq) return;
+        if (!session) return;
 
         const baseIngress = info.ingress_url.replace(/\/+$/, "");
         resolvedUrl = addonMatch.subpath
@@ -583,6 +619,9 @@ class DynamicIngressCard extends BaseElement {
         );
         return;
       }
+    } else {
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
     }
 
     this._addonSlug = resolvedSlug;

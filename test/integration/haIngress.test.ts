@@ -806,56 +806,23 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         },
         {hassUrl: HA_URL, tokenData: userTokens},
       );
-      await page.reload({waitUntil: "domcontentloaded"});
-
-      // Wait for iframe to load; it must NOT contain adminUserId and cookie must be cleared
-      await page.waitForFunction(
-        () => {
-          const findInShadows = (
-            root: Document | ShadowRoot,
-            selector: string,
-          ): Element | null => {
-            const direct = root.querySelector(selector);
-            if (direct) return direct;
-            for (const el of root.querySelectorAll("*")) {
-              if (el.shadowRoot) {
-                const nested = findInShadows(el.shadowRoot, selector);
-                if (nested) return nested;
-              }
-            }
-            return null;
-          };
-          const card = findInShadows(document, "ingress-card");
-          const iframe = card?.shadowRoot?.querySelector("iframe");
-          return Boolean(iframe?.contentDocument?.body);
-        },
-        undefined,
+      const directResponsePromise = page.waitForResponse(
+        (res) =>
+          res
+            .url()
+            .startsWith(`${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`),
         {timeout: 15_000},
       );
+      await page.reload({waitUntil: "domcontentloaded"});
 
-      const directBody = await page.evaluate(() => {
-        const findInShadows = (
-          root: Document | ShadowRoot,
-          selector: string,
-        ): Element | null => {
-          const direct = root.querySelector(selector);
-          if (direct) return direct;
-          for (const el of root.querySelectorAll("*")) {
-            if (el.shadowRoot) {
-              const nested = findInShadows(el.shadowRoot, selector);
-              if (nested) return nested;
-            }
-          }
-          return null;
-        };
-        const card = findInShadows(document, "ingress-card");
-        const iframe = card?.shadowRoot?.querySelector("iframe");
-        return iframe?.contentDocument?.body?.textContent?.trim() ?? "";
-      });
+      const directResponse = await directResponsePromise;
+      assert.equal(directResponse.status(), 401);
+      const directBody = await directResponse.text();
       assert.ok(
         !directBody.includes("Mock ESPHome Ingress UI"),
         `Non-admin direct URL must not receive prior user's proxied UI, got: ${directBody}`,
       );
+      assert.ok(!directBody.includes(adminUserId));
       const cookies = await context.cookies(
         `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
       );
@@ -928,93 +895,10 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
 
       // Hold the next /ingress/validate_session in mockSupervisor, trigger refresh, then switch hass.user
       const hold = supervisor.holdNextValidate();
-      const refreshPromise = page.evaluate(() => {
-        const findInShadows = (
-          root: Document | ShadowRoot,
-          selector: string,
-        ): Element | null => {
-          const direct = root.querySelector(selector);
-          if (direct) return direct;
-          for (const el of root.querySelectorAll("*")) {
-            if (el.shadowRoot) {
-              const nested = findInShadows(el.shadowRoot, selector);
-              if (nested) return nested;
-            }
-          }
-          return null;
-        };
-        const card = findInShadows(document, "ingress-card") as
-          | (Element & {_refreshIngressSession: () => Promise<string | null>})
-          | null;
-        if (!card) return Promise.resolve(null);
-        return card._refreshIngressSession();
-      });
-
-      await hold.started;
-
-      // Hold user B's session creation briefly to verify admin's cookie is cleared immediately on switch
       const {promise: userBGate, resolve: releaseUserB} =
         Promise.withResolvers<undefined>();
-      await page.exposeFunction("waitForUserBSessionGate", () => userBGate);
-
-      // Switch card.hass to a real non-admin WebSocket session while admin's validate_session is in flight
-      await page.evaluate(
-        async ({
-          accessToken,
-          hassUrl,
-          newUserId,
-        }: {
-          accessToken: string;
-          hassUrl: string;
-          newUserId: string;
-        }) => {
-          const wsUrl = `${hassUrl.replace(/^http/, "ws")}/api/websocket`;
-          const ws = new WebSocket(wsUrl);
-          const {
-            promise: ready,
-            reject: failReady,
-            resolve: markReady,
-          } = Promise.withResolvers<undefined>();
-          let nextId = 1;
-          const pending = new Map<
-            number,
-            {reject: (err: unknown) => void; resolve: (val: unknown) => void}
-          >();
-
-          ws.addEventListener("error", () => {
-            failReady(new Error("User B WebSocket failed"));
-          });
-          ws.addEventListener("message", (event) => {
-            const msg = JSON.parse(String(event.data)) as {
-              error?: unknown;
-              id?: number;
-              result?: unknown;
-              success?: boolean;
-              type: string;
-            };
-            if (msg.type === "auth_required") {
-              ws.send(
-                JSON.stringify({access_token: accessToken, type: "auth"}),
-              );
-              return;
-            }
-            if (msg.type === "auth_ok") {
-              markReady(undefined);
-              return;
-            }
-            if (msg.type === "result" && typeof msg.id === "number") {
-              const entry = pending.get(msg.id);
-              if (!entry) return;
-              pending.delete(msg.id);
-              if (msg.success) {
-                entry.resolve(msg.result);
-              } else {
-                entry.reject(msg.error);
-              }
-            }
-          });
-          await ready;
-
+      try {
+        const refreshPromise = page.evaluate(() => {
           const findInShadows = (
             root: Document | ShadowRoot,
             selector: string,
@@ -1030,107 +914,225 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
             return null;
           };
           const card = findInShadows(document, "ingress-card") as
-            | (Element & {
-                _hass?: {user?: {id?: string}; [key: string]: unknown};
-                hass: {user?: {id?: string}; [key: string]: unknown};
-              })
+            | (Element & {_refreshIngressSession: () => Promise<string | null>})
             | null;
-          if (card?._hass) {
-            card.hass = {
-              ...card._hass,
-              callWS: async (
-                params: Record<string, unknown>,
-              ): Promise<unknown> => {
-                if (params.type === "supervisor/ingress/session") {
-                  await (
-                    globalThis as unknown as {
-                      waitForUserBSessionGate: () => Promise<undefined>;
-                    }
-                  ).waitForUserBSessionGate();
-                }
-                const {promise, reject, resolve} =
-                  Promise.withResolvers<unknown>();
-                const id = nextId;
-                nextId += 1;
-                pending.set(id, {reject, resolve});
-                ws.send(JSON.stringify({id, ...params}));
-                return promise;
-              },
-              user: {id: newUserId},
-            };
-          }
-        },
-        {
-          accessToken: userTokens.access_token,
-          hassUrl: HA_URL,
-          newUserId: nonAdminUserId,
-        },
-      );
+          if (!card) return Promise.resolve(null);
+          return card._refreshIngressSession();
+        });
 
-      // Before user B's session creation completes, admin's cookie must already be cleared
-      const cookiesDuringSwitch = await context.cookies(
-        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
-      );
-      assert.equal(
-        cookiesDuringSwitch.find((c) => c.name === "ingress_session"),
-        undefined,
-      );
+        await Promise.race([
+          hold.started,
+          refreshPromise.then(() => {
+            throw new Error(
+              "refreshPromise settled before validate_session was held",
+            );
+          }),
+          delay(10_000).then(() => {
+            throw new Error("Timed out waiting for validate_session");
+          }),
+        ]);
 
-      hold.release();
-      const staleRefreshResult = await refreshPromise;
-      assert.equal(staleRefreshResult, null);
-      const cookiesAfterStaleValidate = await context.cookies(
-        `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
-      );
-      assert.equal(
-        cookiesAfterStaleValidate.find((c) => c.name === "ingress_session"),
-        undefined,
-      );
+        // Hold user B's session creation briefly to verify admin's cookie is cleared immediately on switch
+        await page.exposeFunction("waitForUserBSessionGate", () => userBGate);
 
-      // Trigger a proxy request while user B's session gate is still held and confirm user A's identity is not forwarded
-      const proxyWhileHeld = await page.evaluate(async (proxyPath: string) => {
-        const res = await fetch(proxyPath);
-        return {body: await res.text(), status: res.status};
-      }, `/api/hassio_ingress/${INGRESS_TOKEN}/`);
-      assert.equal(proxyWhileHeld.status, 401);
-      assert.ok(!proxyWhileHeld.body.includes(adminUserId));
-      assert.ok(!proxyWhileHeld.body.includes("Mock ESPHome Ingress UI"));
+        // Switch card.hass to a real non-admin WebSocket session while admin's validate_session is in flight
+        await page.evaluate(
+          async ({
+            accessToken,
+            hassUrl,
+            newUserId,
+          }: {
+            accessToken: string;
+            hassUrl: string;
+            newUserId: string;
+          }) => {
+            const wsUrl = `${hassUrl.replace(/^http/, "ws")}/api/websocket`;
+            const ws = new WebSocket(wsUrl);
+            const {
+              promise: ready,
+              reject: failReady,
+              resolve: markReady,
+            } = Promise.withResolvers<undefined>();
+            let nextId = 1;
+            const pending = new Map<
+              number,
+              {reject: (err: unknown) => void; resolve: (val: unknown) => void}
+            >();
 
-      // Now allow user B's session creation to complete and verify the proxied add-on receives nonAdminUserId
-      releaseUserB(undefined);
-
-      // Reload the iframe so it fetches /api/hassio_ingress/... with the active cookie
-      // and confirm the proxied add-on receives nonAdminUserId (never adminUserId)
-      const proxiedHandle = await page.waitForFunction(
-        (expectedUserId: string) => {
-          const findInShadows = (
-            root: Document | ShadowRoot,
-            selector: string,
-          ): Element | null => {
-            const direct = root.querySelector(selector);
-            if (direct) return direct;
-            for (const el of root.querySelectorAll("*")) {
-              if (el.shadowRoot) {
-                const nested = findInShadows(el.shadowRoot, selector);
-                if (nested) return nested;
+            ws.addEventListener("error", () => {
+              failReady(new Error("User B WebSocket failed"));
+            });
+            ws.addEventListener("close", (event) => {
+              failReady(
+                new Error(`User B WebSocket closed (code=${event.code})`),
+              );
+            });
+            ws.addEventListener("message", (event) => {
+              const msg = JSON.parse(String(event.data)) as {
+                error?: unknown;
+                id?: number;
+                result?: unknown;
+                success?: boolean;
+                type: string;
+              };
+              if (msg.type === "auth_required") {
+                ws.send(
+                  JSON.stringify({access_token: accessToken, type: "auth"}),
+                );
+                return;
               }
+              if (msg.type === "auth_invalid") {
+                failReady(new Error("User B WebSocket auth invalid"));
+                return;
+              }
+              if (msg.type === "auth_ok") {
+                markReady(undefined);
+                return;
+              }
+              if (msg.type === "result" && typeof msg.id === "number") {
+                const entry = pending.get(msg.id);
+                if (!entry) return;
+                pending.delete(msg.id);
+                if (msg.success) {
+                  entry.resolve(msg.result);
+                } else {
+                  entry.reject(msg.error);
+                }
+              }
+            });
+            const readyTimer = setTimeout(() => {
+              failReady(new Error("Timed out waiting for User B WebSocket"));
+            }, 10_000);
+            try {
+              await ready;
+            } finally {
+              clearTimeout(readyTimer);
             }
+
+            const findInShadows = (
+              root: Document | ShadowRoot,
+              selector: string,
+            ): Element | null => {
+              const direct = root.querySelector(selector);
+              if (direct) return direct;
+              for (const el of root.querySelectorAll("*")) {
+                if (el.shadowRoot) {
+                  const nested = findInShadows(el.shadowRoot, selector);
+                  if (nested) return nested;
+                }
+              }
+              return null;
+            };
+            const card = findInShadows(document, "ingress-card") as
+              | (Element & {
+                  _hass?: {user?: {id?: string}; [key: string]: unknown};
+                  hass: {user?: {id?: string}; [key: string]: unknown};
+                })
+              | null;
+            if (card?._hass) {
+              card.hass = {
+                ...card._hass,
+                callWS: async (
+                  params: Record<string, unknown>,
+                ): Promise<unknown> => {
+                  if (params.type === "supervisor/ingress/session") {
+                    await (
+                      globalThis as unknown as {
+                        waitForUserBSessionGate: () => Promise<undefined>;
+                      }
+                    ).waitForUserBSessionGate();
+                  }
+                  const {promise, reject, resolve} =
+                    Promise.withResolvers<unknown>();
+                  const id = nextId;
+                  nextId += 1;
+                  pending.set(id, {reject, resolve});
+                  ws.send(JSON.stringify({id, ...params}));
+                  return promise;
+                },
+                user: {id: newUserId},
+              };
+            }
+          },
+          {
+            accessToken: userTokens.access_token,
+            hassUrl: HA_URL,
+            newUserId: nonAdminUserId,
+          },
+        );
+
+        // Before user B's session creation completes, admin's cookie must already be cleared
+        const cookiesDuringSwitch = await context.cookies(
+          `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+        );
+        assert.equal(
+          cookiesDuringSwitch.find((c) => c.name === "ingress_session"),
+          undefined,
+        );
+
+        hold.release();
+        const staleRefreshResult = await refreshPromise;
+        assert.equal(staleRefreshResult, null);
+        const cookiesAfterStaleValidate = await context.cookies(
+          `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
+        );
+        assert.equal(
+          cookiesAfterStaleValidate.find((c) => c.name === "ingress_session"),
+          undefined,
+        );
+
+        // Trigger a proxy request while user B's session gate is still held and confirm user A's identity is not forwarded
+        const proxyWhileHeld = await page.evaluate(
+          async (proxyPath: string) => {
+            const res = await fetch(proxyPath);
+            return {body: await res.text(), status: res.status};
+          },
+          `/api/hassio_ingress/${INGRESS_TOKEN}/`,
+        );
+        assert.equal(proxyWhileHeld.status, 401);
+        assert.ok(!proxyWhileHeld.body.includes(adminUserId));
+        assert.ok(!proxyWhileHeld.body.includes("Mock ESPHome Ingress UI"));
+
+        // Now allow user B's session creation to complete and verify the proxied add-on receives nonAdminUserId
+        releaseUserB(undefined);
+
+        // Reload the iframe so it fetches /api/hassio_ingress/... with the active cookie
+        // and confirm the proxied add-on receives nonAdminUserId (never adminUserId)
+        const proxiedHandle = await page.waitForFunction(
+          (expectedUserId: string) => {
+            const findInShadows = (
+              root: Document | ShadowRoot,
+              selector: string,
+            ): Element | null => {
+              const direct = root.querySelector(selector);
+              if (direct) return direct;
+              for (const el of root.querySelectorAll("*")) {
+                if (el.shadowRoot) {
+                  const nested = findInShadows(el.shadowRoot, selector);
+                  if (nested) return nested;
+                }
+              }
+              return null;
+            };
+            const card = findInShadows(document, "ingress-card");
+            const iframe = card?.shadowRoot?.querySelector("iframe");
+            if (!iframe?.contentWindow) return null;
+            const body =
+              iframe.contentDocument?.body?.textContent?.trim() ?? "";
+            if (body.includes(expectedUserId)) return body;
+            iframe.contentWindow.location.reload();
             return null;
-          };
-          const card = findInShadows(document, "ingress-card");
-          const iframe = card?.shadowRoot?.querySelector("iframe");
-          if (!iframe?.contentWindow) return null;
-          const body = iframe.contentDocument?.body?.textContent?.trim() ?? "";
-          if (body.includes(expectedUserId)) return body;
-          iframe.contentWindow.location.reload();
-          return null;
-        },
-        nonAdminUserId,
-        {timeout: 15_000},
-      );
-      const proxiedBody = (await proxiedHandle.jsonValue()) ?? "";
-      assert.ok(proxiedBody.includes(nonAdminUserId));
-      assert.ok(!proxiedBody.includes(adminUserId));
+          },
+          nonAdminUserId,
+          {timeout: 15_000},
+        );
+        const proxiedBody = (await proxiedHandle.jsonValue()) ?? "";
+        assert.ok(proxiedBody.includes(nonAdminUserId));
+        assert.ok(!proxiedBody.includes(adminUserId));
+      } finally {
+        hold.release();
+        releaseUserB(undefined);
+      }
     } catch (err) {
       anyFailure = true;
       throw err;
