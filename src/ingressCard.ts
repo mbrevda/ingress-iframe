@@ -107,49 +107,6 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-const SESSION_STORAGE_KEY = "ingress_session";
-
-function getStoredSession(ownerId: string | null): string | null {
-  if (!ownerId) return null;
-  try {
-    if (typeof sessionStorage === "undefined") return null;
-    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "session" in parsed &&
-      "userId" in parsed &&
-      typeof (parsed as {session: unknown}).session === "string" &&
-      (parsed as {session: string}).session.length > 0 &&
-      (parsed as {userId: unknown}).userId === ownerId
-    ) {
-      return (parsed as {session: string}).session;
-    }
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function storeSession(session: string, ownerId: string | null): void {
-  try {
-    if (typeof sessionStorage === "undefined") return;
-    if (!ownerId) {
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
-      return;
-    }
-    sessionStorage.setItem(
-      SESSION_STORAGE_KEY,
-      JSON.stringify({session, userId: ownerId}),
-    );
-  } catch {
-    // Ignore storage errors in restricted contexts
-  }
-}
-
 function writeCookie(cookieStr: string): void {
   if (typeof document === "undefined") return;
   const desc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
@@ -178,6 +135,51 @@ function clearIngressCookie(): void {
       isHttps ? ";Secure" : ""
     }`,
   );
+}
+
+const SESSION_STORAGE_KEY = "ingress_session";
+
+function getStoredSession(ownerId: string | null): string | null {
+  if (!ownerId) return null;
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "session" in parsed &&
+      "userId" in parsed &&
+      typeof (parsed as {session: unknown}).session === "string" &&
+      (parsed as {session: string}).session.length > 0
+    ) {
+      if ((parsed as {userId: unknown}).userId === ownerId) {
+        return (parsed as {session: string}).session;
+      }
+      clearIngressCookie();
+    }
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function storeSession(session: string, ownerId: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (!ownerId) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({session, userId: ownerId}),
+    );
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
 }
 
 function resolveGridOptions(config?: IngressCardConfig): {
