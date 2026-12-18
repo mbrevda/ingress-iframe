@@ -815,7 +815,7 @@ void describe("DynamicIngressCard", () => {
       "user-a",
     );
     await delay(0);
-    assert.ok(shadow.innerHTML.includes("https://example.com"));
+    assert.ok(shadow.innerHTML.includes('src="https://example.com"'));
     assert.equal(await refreshSession(), null);
 
     // Switch to an async add-on card and verify user switch unmounts the iframe immediately
