@@ -2,8 +2,10 @@ import {
   type HassPanelInfo,
   cleanTarget,
   extractAddonSlug,
+  isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  safeCssValue,
   stripOrigin,
 } from "#src/urlResolver.ts";
 
@@ -290,7 +292,15 @@ class DynamicIngressCard extends BaseElement {
 
   public setConfig(config: IngressCardConfig): void {
     if (!config) throw new Error("Invalid configuration for ingress-card");
+    const prev = this._config;
     this._config = {...config};
+    if (
+      prev &&
+      (prev.allow !== config.allow || prev.sandbox !== config.sandbox)
+    ) {
+      // Rebuild the iframe so revoked permissions take effect immediately
+      this._currentSrc = null;
+    }
     const rawTarget = cleanTarget(
       this._config.url ?? this._config.addon ?? this._config.panel ?? "",
     );
@@ -576,8 +586,16 @@ class DynamicIngressCard extends BaseElement {
       this._addonSlug = null;
       this._isIngressTarget = true;
       this._startKeepAlive();
-      await this._refreshIngressSession();
+      const session = await this._refreshIngressSession();
       if (seq !== this._resolveSeq) return;
+      if (!session) {
+        // Without a session for this user, the iframe would reuse whatever
+        // ingress cookie the browser already holds, possibly another user's
+        this._showError(
+          "Could not create an Ingress session for this user. Use the add-on slug or panel instead of a direct Ingress URL.",
+        );
+        return;
+      }
       const base = localTarget.replace(/\/+$/, "");
       const resolvedUrl = `${base}/`;
       if (this._currentSrc !== resolvedUrl) {
@@ -626,6 +644,14 @@ class DynamicIngressCard extends BaseElement {
       this._stopKeepAlive();
     }
 
+    if (!isSafeFrameUrl(resolvedUrl)) {
+      this._addonSlug = null;
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
+      this._showError("Only http and https URLs can be embedded.");
+      return;
+    }
+
     this._addonSlug = resolvedSlug;
     if (this._currentSrc !== resolvedUrl) {
       this._currentSrc = resolvedUrl;
@@ -637,9 +663,11 @@ class DynamicIngressCard extends BaseElement {
     if (!this.shadowRoot) return;
     this._currentSrc = null;
 
-    const title = this._config?.title || "Ingress Card";
+    const title = escapeHtml(this._config?.title || "Ingress Card");
     const aspectRatio = parseAspectRatio(this._config?.aspect_ratio);
-    const height = aspectRatio ? "auto" : (this._config?.height ?? "240px");
+    const height = aspectRatio
+      ? "auto"
+      : safeCssValue(this._config?.height ?? "240px", "240px");
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -769,16 +797,22 @@ class DynamicIngressCard extends BaseElement {
     if (!this.shadowRoot) return;
 
     const title = this._config?.title;
-    const height =
-      this._config?.height ?? "calc(100dvh - var(--header-height, 64px))";
+    const defaultHeight = "calc(100dvh - var(--header-height, 64px))";
+    const height = safeCssValue(
+      this._config?.height ?? defaultHeight,
+      defaultHeight,
+    );
     const rawAspect = this._config?.aspect_ratio;
-    const aspectRatio = parseAspectRatio(rawAspect);
+    const parsedAspect = parseAspectRatio(rawAspect);
+    const aspectRatio = parsedAspect ? safeCssValue(parsedAspect, "") : "";
     const isAspect = Boolean(aspectRatio);
     const paddingStyle = isAspect ? `padding-top: ${aspectRatio};` : "";
     const allow = this._config?.allow ?? DEFAULT_ALLOW;
     const sandbox = this._config?.sandbox ?? DEFAULT_SANDBOX;
 
-    const headerHtml = title ? `<h1 class="card-header">${title}</h1>` : "";
+    const headerHtml = title
+      ? `<h1 class="card-header">${escapeHtml(title)}</h1>`
+      : "";
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -824,9 +858,9 @@ class DynamicIngressCard extends BaseElement {
         ${headerHtml}
         <div id="root">
           <iframe
-            src="${src}"
-            allow="${allow}"
-            sandbox="${sandbox}"
+            src="${escapeHtml(src)}"
+            allow="${escapeHtml(allow)}"
+            sandbox="${escapeHtml(sandbox)}"
           ></iframe>
         </div>
       </ha-card>

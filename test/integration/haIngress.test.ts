@@ -806,23 +806,51 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         },
         {hassUrl: HA_URL, tokenData: userTokens},
       );
-      const directResponsePromise = page.waitForResponse(
-        (res) =>
-          res
-            .url()
-            .startsWith(`${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`),
-        {timeout: 15_000},
-      );
+      const directBodies: Promise<string>[] = [];
+      page.on("response", (res) => {
+        if (
+          res.url().startsWith(`${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`)
+        ) {
+          directBodies.push(res.text().catch(() => ""));
+        }
+      });
       await page.reload({waitUntil: "domcontentloaded"});
 
-      const directResponse = await directResponsePromise;
-      assert.equal(directResponse.status(), 401);
-      const directBody = await directResponse.text();
-      assert.ok(
-        !directBody.includes("Mock ESPHome Ingress UI"),
-        `Non-admin direct URL must not receive prior user's proxied UI, got: ${directBody}`,
+      // The non-admin user cannot create a session for a direct URL, so the
+      // card shows an error instead of loading the iframe
+      await page.waitForFunction(
+        () => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const html = card?.shadowRoot?.innerHTML ?? "";
+          return (
+            html.includes("Ingress Card Error:") && !html.includes("<iframe")
+          );
+        },
+        undefined,
+        {timeout: 15_000},
       );
-      assert.ok(!directBody.includes(adminUserId));
+
+      for (const directBody of await Promise.all(directBodies)) {
+        assert.ok(
+          !directBody.includes("Mock ESPHome Ingress UI"),
+          `Non-admin direct URL must not receive prior user's proxied UI, got: ${directBody}`,
+        );
+        assert.ok(!directBody.includes(adminUserId));
+      }
       const cookies = await context.cookies(
         `${HA_URL}/api/hassio_ingress/${INGRESS_TOKEN}/`,
       );

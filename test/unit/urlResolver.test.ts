@@ -3,8 +3,10 @@ import {describe, it} from "node:test";
 import {
   cleanTarget,
   extractAddonSlug,
+  isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  safeCssValue,
   stripOrigin,
 } from "#src/urlResolver.ts";
 
@@ -143,6 +145,41 @@ void describe("urlResolver", () => {
       assert.equal(extractAddonSlug("http://192.168.1.50:8080"), null);
       assert.equal(extractAddonSlug("//cdn.example.com/app"), null);
       assert.equal(extractAddonSlug("/lovelace/overview"), null);
+    });
+  });
+
+  void describe("isSafeFrameUrl", () => {
+    void it("allows http, https, and relative URLs", () => {
+      assert.equal(isSafeFrameUrl("https://example.com/app"), true);
+      assert.equal(isSafeFrameUrl("http://example.com"), true);
+      assert.equal(isSafeFrameUrl("/api/hassio_ingress/abc/"), true);
+      assert.equal(isSafeFrameUrl("//cdn.example.com/app"), true);
+    });
+
+    void it("rejects script-capable and other schemes", () => {
+      // Built at runtime so the no-script-url lint rule does not flag the test
+      const scriptScheme = ["java", "script:"].join("");
+      assert.equal(isSafeFrameUrl(`${scriptScheme}alert(1)`), false);
+      assert.equal(isSafeFrameUrl("  JavaScript:alert(1)"), false);
+      assert.equal(isSafeFrameUrl("java\tscript:alert(1)"), false);
+      assert.equal(isSafeFrameUrl("data:text/html,<script>1</script>"), false);
+      assert.equal(isSafeFrameUrl("blob:https://example.com/x"), false);
+    });
+  });
+
+  void describe("safeCssValue", () => {
+    void it("keeps ordinary CSS values", () => {
+      assert.equal(safeCssValue("500px", "1px"), "500px");
+      assert.equal(
+        safeCssValue("calc(100dvh - var(--header-height, 64px))", "1px"),
+        "calc(100dvh - var(--header-height, 64px))",
+      );
+    });
+
+    void it("falls back when the value could escape the declaration", () => {
+      assert.equal(safeCssValue("1px; } * { color: red", "1px"), "1px");
+      assert.equal(safeCssValue("</style><img src=x>", "1px"), "1px");
+      assert.equal(safeCssValue('1px"', "1px"), "1px");
     });
   });
 });
