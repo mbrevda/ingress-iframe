@@ -305,12 +305,21 @@ function extractCookie(
   return null;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 function handleIngressProxy(
   req: IncomingMessage,
   res: ServerResponse,
-  path: string,
+  rawUrl: string,
   validSessions: Map<string, string>,
 ): void {
+  const path = rawUrl.split("?")[0] ?? "/";
   const sessionCookie = extractCookie(req.headers.cookie, "ingress_session");
   const userId = sessionCookie ? validSessions.get(sessionCookie) : undefined;
   if (!userId) {
@@ -324,7 +333,7 @@ function handleIngressProxy(
   sendHtml(
     res,
     200,
-    `<!doctype html><html><body><h1>${label}</h1><p>${userId}</p></body></html>`,
+    `<!doctype html><html><body><h1>${label}</h1><p>${escapeHtml(userId)}</p><p>${escapeHtml(rawUrl)}</p></body></html>`,
   );
 }
 
@@ -349,7 +358,7 @@ async function handleRequest(
     path.startsWith(`/ingress/${ADMIN_INGRESS_TOKEN}`)
   ) {
     req.resume();
-    handleIngressProxy(req, res, path, validSessions);
+    handleIngressProxy(req, res, rawUrl, validSessions);
     return;
   }
 

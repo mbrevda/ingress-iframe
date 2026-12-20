@@ -1184,4 +1184,76 @@ void describe("DynamicIngressCard", () => {
       }
     }
   });
+
+  void it("shares one keep-alive interval across cards and reloads peers on replacement", async (t) => {
+    t.mock.timers.enable({apis: ["setInterval"]});
+    let validateCalls = 0;
+    let sessionCalls = 0;
+    const reloads: (string | null)[] = [null, null];
+
+    const makeCardWithReloadSpy = (index: number): DynamicIngressCard => {
+      const card = new DynamicIngressCard();
+      const shadow = {
+        innerHTML: "",
+        querySelector: (selector: string): {src: string} | null =>
+          selector === "iframe"
+            ? {
+                set src(value: string) {
+                  reloads[index] = value;
+                },
+              }
+            : null,
+      };
+      Object.defineProperty(card, "shadowRoot", {
+        value: shadow,
+        writable: true,
+      });
+      return card;
+    };
+
+    const card1 = makeCardWithReloadSpy(0);
+    const card2 = makeCardWithReloadSpy(1);
+    t.after(() => {
+      card1.disconnectedCallback();
+      card2.disconnectedCallback();
+    });
+
+    const sharedHass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/shared123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        validateCalls += 1;
+        return validateCalls === 1
+          ? Promise.resolve(null)
+          : Promise.reject(new Error("Expired"));
+      }
+      sessionCalls += 1;
+      return Promise.resolve({session: `shared-tok-${sessionCalls}`});
+    }, "user-shared");
+
+    card1.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card2.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card1.hass = sharedHass;
+    await delay(0);
+    card2.hass = sharedHass;
+    await delay(0);
+
+    // One initial session create; card2 reuses cached session after validation
+    assert.equal(sessionCalls, 1);
+    assert.equal(validateCalls, 1);
+
+    // One 60s tick triggers only ONE validate_session across both cards and reloads both
+    t.mock.timers.tick(60_000);
+    await delay(10);
+    assert.equal(validateCalls, 2);
+    assert.equal(sessionCalls, 2);
+    assert.deepEqual(reloads, [
+      "/api/hassio_ingress/shared123/",
+      "/api/hassio_ingress/shared123/",
+    ]);
+  });
 });

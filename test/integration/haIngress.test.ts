@@ -497,6 +497,30 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
                 path: "direct",
                 title: "Direct",
               },
+              {
+                cards: [
+                  {
+                    allow_open_top_navigation: true,
+                    hide_background: true,
+                    title: "Styled Add-on",
+                    type: "custom:ingress-card",
+                    url: `${ADDON_SLUG}?theme=dark`,
+                  },
+                  {
+                    disable_sandbox: true,
+                    type: "custom:ingress-card",
+                    url: `/${ADDON_SLUG}`,
+                  },
+                ],
+                path: "styled-options",
+                title: "Styled Options",
+              },
+              {
+                cards: [{type: "custom:ingress-card", url: `/${ADDON_SLUG}`}],
+                path: "panel-layout",
+                title: "Panel Layout",
+                type: "panel",
+              },
             ],
           },
           type: "lovelace/config/save",
@@ -1161,6 +1185,344 @@ void describe(`Home Assistant (${HA_TAG}) ingress integration`, () => {
         hold.release();
         releaseUserB(undefined);
       }
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it("applies hide_background, sandbox options, iframe title, and bare slug query string", async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.addInitScript(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+
+      await page.goto(`${HA_URL}/test-ingress/styled-options`, {
+        waitUntil: "domcontentloaded",
+      });
+
+      const handle = await page.waitForFunction(
+        () => {
+          const results: Element[] = [];
+          const findAll = (root: Document | ShadowRoot): void => {
+            for (const el of root.querySelectorAll("ingress-card")) {
+              results.push(el);
+            }
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) findAll(el.shadowRoot);
+            }
+          };
+          findAll(document);
+          if (results.length < 2) return false;
+          return results.slice(0, 2).every((card) => {
+            const iframe = card.shadowRoot?.querySelector("iframe");
+            return Boolean(iframe?.contentDocument?.body?.textContent?.trim());
+          });
+        },
+        undefined,
+        {timeout: 30_000},
+      );
+      await handle.dispose();
+
+      const state = await page.evaluate(() => {
+        const results: Element[] = [];
+        const findAll = (root: Document | ShadowRoot): void => {
+          for (const el of root.querySelectorAll("ingress-card")) {
+            results.push(el);
+          }
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) findAll(el.shadowRoot);
+          }
+        };
+        findAll(document);
+        const firstShadow = results[0].shadowRoot;
+        const secondShadow = results[1].shadowRoot;
+        if (!firstShadow || !secondShadow) return null;
+        const firstCard = firstShadow.querySelector("ha-card");
+        const firstIframe = firstShadow.querySelector("iframe");
+        const secondIframe = secondShadow.querySelector("iframe");
+        if (!firstCard || !firstIframe || !secondIframe) return null;
+        return {
+          firstBg: getComputedStyle(firstCard).backgroundColor,
+          firstBody: firstIframe.contentDocument?.body.textContent ?? "",
+          firstHasHideClass: firstCard.classList.contains("hide-background"),
+          firstSandbox: firstIframe.getAttribute("sandbox"),
+          firstSrc: firstIframe.getAttribute("src"),
+          firstTitle: firstIframe.getAttribute("title"),
+          secondHasSandbox: secondIframe.hasAttribute("sandbox"),
+        };
+      });
+      assert.ok(state);
+      assert.equal(state.firstHasHideClass, true);
+      assert.equal(state.firstBg, "rgba(0, 0, 0, 0)");
+      assert.equal(state.firstTitle, "Styled Add-on");
+      assert.ok(
+        state.firstSandbox?.includes("allow-top-navigation-by-user-activation"),
+      );
+      assert.equal(
+        state.firstSrc,
+        `/api/hassio_ingress/${INGRESS_TOKEN}/?theme=dark`,
+      );
+      assert.ok(state.firstBody.includes("?theme=dark"));
+      assert.equal(state.secondHasSandbox, false);
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it("fills available height in panel layout", async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext({
+        viewport: {height: 720, width: 1280},
+      });
+      const page = await context.newPage();
+      await page.addInitScript(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+
+      await page.goto(`${HA_URL}/test-ingress/panel-layout`, {
+        waitUntil: "domcontentloaded",
+      });
+
+      const handle = await page.waitForFunction(
+        () => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card") as
+            | (Element & {layout?: string})
+            | null;
+          const root = card?.shadowRoot?.querySelector("#root");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          if (!root || !iframe) return null;
+          const body = iframe.contentDocument?.body?.textContent?.trim() ?? "";
+          if (!body) return null;
+          return {
+            height: iframe.getBoundingClientRect().height,
+            layout: card?.layout ?? null,
+          };
+        },
+        undefined,
+        {timeout: 30_000},
+      );
+
+      const state = await handle.jsonValue();
+      assert.equal(state?.layout, "panel");
+      assert.ok(
+        (state?.height ?? 0) > 400,
+        `Expected panel iframe height > 400, got ${String(state?.height)}`,
+      );
+    } catch (err) {
+      anyFailure = true;
+      throw err;
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it("refreshes session and reloads the iframe on WebSocket reconnect", async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.addInitScript(
+        ({hassUrl, tokenData}) => {
+          globalThis.localStorage.setItem(
+            "hassTokens",
+            JSON.stringify({
+              access_token: tokenData.access_token,
+              clientId: `${hassUrl}/`,
+              expires: Date.now() + tokenData.expires_in * 1000,
+              expires_in: tokenData.expires_in,
+              hassUrl,
+              refresh_token: tokenData.refresh_token,
+              token_type: tokenData.token_type,
+            }),
+          );
+        },
+        {hassUrl: HA_URL, tokenData: adminTokens},
+      );
+
+      await page.goto(`${HA_URL}/test-ingress/default`, {
+        waitUntil: "domcontentloaded",
+      });
+
+      await page.waitForFunction(
+        () => {
+          const findInShadows = (
+            root: Document | ShadowRoot,
+            selector: string,
+          ): Element | null => {
+            const direct = root.querySelector(selector);
+            if (direct) return direct;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const nested = findInShadows(el.shadowRoot, selector);
+                if (nested) return nested;
+              }
+            }
+            return null;
+          };
+          const card = findInShadows(document, "ingress-card");
+          const iframe = card?.shadowRoot?.querySelector("iframe");
+          const body = iframe?.contentDocument?.body?.textContent?.trim() ?? "";
+          return body.includes("Mock ESPHome Ingress UI");
+        },
+        undefined,
+        {timeout: 30_000},
+      );
+
+      const ingressHitsBefore =
+        supervisor?.requests.filter((r) =>
+          r.url.startsWith(`/ingress/${INGRESS_TOKEN}`),
+        ).length ?? 0;
+      const validateHitsBefore =
+        supervisor?.requests.filter(
+          (r) => r.url === "/ingress/validate_session",
+        ).length ?? 0;
+
+      const reloaded = await page.evaluate(() => {
+        const findInShadows = (
+          root: Document | ShadowRoot,
+          selector: string,
+        ): Element | null => {
+          const direct = root.querySelector(selector);
+          if (direct) return direct;
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) {
+              const nested = findInShadows(el.shadowRoot, selector);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+        const card = findInShadows(document, "ingress-card") as
+          | (Element & {
+              _handleReconnect?: () => Promise<void>;
+              _hass?: {
+                connection: {
+                  addEventListener: (
+                    event: "ready",
+                    callback: () => void,
+                  ) => void;
+                  removeEventListener: (
+                    event: "ready",
+                    callback: () => void,
+                  ) => void;
+                  subscribeMessage: (...args: unknown[]) => Promise<() => void>;
+                };
+              };
+              hass?: unknown;
+            })
+          | null;
+        if (!card?._hass) return false;
+
+        let readyCallback: (() => void) | null = null;
+        const originalConnection = card._hass.connection;
+        card.hass = {
+          ...card._hass,
+          connection: {
+            addEventListener: (event: "ready", callback: () => void): void => {
+              if (event === "ready") readyCallback = callback;
+            },
+            removeEventListener: (): void => {
+              readyCallback = null;
+            },
+            subscribeMessage: (...args: unknown[]): Promise<() => void> =>
+              originalConnection.subscribeMessage(...args),
+          },
+        };
+        if (!readyCallback) return false;
+        const trigger = readyCallback as () => void;
+        trigger();
+        return true;
+      });
+
+      assert.equal(reloaded, true);
+      const countHits = (): {ingress: number; validate: number} => ({
+        ingress:
+          supervisor?.requests.filter((r) =>
+            r.url.startsWith(`/ingress/${INGRESS_TOKEN}`),
+          ).length ?? 0,
+        validate:
+          supervisor?.requests.filter(
+            (r) => r.url === "/ingress/validate_session",
+          ).length ?? 0,
+      });
+      const deadline = Date.now() + 10_000;
+      const waitForHits = async (): Promise<{
+        ingress: number;
+        validate: number;
+      }> => {
+        const hits = countHits();
+        if (
+          (hits.validate > validateHitsBefore &&
+            hits.ingress > ingressHitsBefore) ||
+          Date.now() >= deadline
+        ) {
+          return hits;
+        }
+        await delay(100);
+        return waitForHits();
+      };
+      const {ingress: ingressHitsAfter, validate: validateHitsAfter} =
+        await waitForHits();
+      assert.ok(
+        validateHitsAfter > validateHitsBefore,
+        `Expected validate_session call on reconnect (before=${validateHitsBefore}, after=${validateHitsAfter})`,
+      );
+      assert.ok(
+        ingressHitsAfter > ingressHitsBefore,
+        `Expected iframe reload on reconnect (before=${ingressHitsBefore}, after=${ingressHitsAfter})`,
+      );
     } catch (err) {
       anyFailure = true;
       throw err;
