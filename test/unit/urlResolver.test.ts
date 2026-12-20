@@ -3,6 +3,7 @@ import {describe, it} from "node:test";
 import {
   cleanTarget,
   extractAddonSlug,
+  isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
@@ -133,6 +134,17 @@ void describe("urlResolver", () => {
       });
     });
 
+    void it("identifies direct addon slugs with query strings or fragments", () => {
+      assert.deepEqual(extractAddonSlug("a0d7b954_nodered?theme=dark"), {
+        addonSlug: "a0d7b954_nodered",
+        subpath: "?theme=dark",
+      });
+      assert.deepEqual(extractAddonSlug("/5c53de3b_esphome#logs"), {
+        addonSlug: "5c53de3b_esphome",
+        subpath: "#logs",
+      });
+    });
+
     void it("returns null for direct ingress paths (handled separately)", () => {
       assert.equal(
         extractAddonSlug("/api/hassio_ingress/abc123xyz_token/"),
@@ -164,6 +176,39 @@ void describe("urlResolver", () => {
       assert.equal(isSafeFrameUrl("java\tscript:alert(1)"), false);
       assert.equal(isSafeFrameUrl("data:text/html,<script>1</script>"), false);
       assert.equal(isSafeFrameUrl("blob:https://example.com/x"), false);
+    });
+  });
+
+  void describe("isMixedContentUrl", () => {
+    void it("flags http URLs when the page is served over https", () => {
+      assert.equal(
+        isMixedContentUrl(
+          "http://192.168.1.10:8080",
+          "https://ha.example.com/lovelace",
+        ),
+        true,
+      );
+      assert.equal(
+        isMixedContentUrl(
+          "https://other.example.com",
+          "https://ha.example.com/lovelace",
+        ),
+        false,
+      );
+      assert.equal(
+        isMixedContentUrl(
+          "/api/hassio_ingress/abc/",
+          "https://ha.example.com/lovelace",
+        ),
+        false,
+      );
+      assert.equal(
+        isMixedContentUrl(
+          "http://192.168.1.10:8080",
+          "http://homeassistant.local:8123/lovelace",
+        ),
+        false,
+      );
     });
   });
 

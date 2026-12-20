@@ -35,7 +35,10 @@ void describe("IngressCardEditor", () => {
   void it("accepts valid config and updates internal state", () => {
     const editor = new IngressCardEditor();
     editor.setConfig({
+      allow_open_top_navigation: true,
       aspect_ratio: "16:9",
+      disable_sandbox: false,
+      hide_background: true,
       title: "My Addon",
       type: "custom:ingress-card",
       url: "/esphome",

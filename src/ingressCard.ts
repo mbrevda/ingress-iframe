@@ -2,6 +2,7 @@ import {
   type HassPanelInfo,
   cleanTarget,
   extractAddonSlug,
+  isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
@@ -34,8 +35,18 @@ type IngressCardConfig = {
   aspect_ratio?: string;
   allow?: string;
   sandbox?: string;
+  hide_background?: boolean;
+  allow_open_top_navigation?: boolean;
+  disable_sandbox?: boolean;
   grid_options?: GridOptions;
   layout_options?: GridOptions;
+};
+
+type LovelaceGridOptions = {
+  columns: number | "full" | "auto";
+  rows: number | "auto";
+  min_columns: number;
+  min_rows: number;
 };
 
 type AddonInfo = {
@@ -56,6 +67,8 @@ type HomeAssistant = {
       callback: (result: T) => void,
       params: Record<string, unknown>,
     ) => Promise<() => void>;
+    addEventListener?: (eventType: "ready", callback: () => void) => void;
+    removeEventListener?: (eventType: "ready", callback: () => void) => void;
   };
   callWS: <T>(params: {
     type: string;
@@ -67,11 +80,103 @@ type HomeAssistant = {
   }) => Promise<T>;
 };
 
-const KEEP_ALIVE_INTERVAL_MS = 10 * 60 * 1000;
+const KEEP_ALIVE_INTERVAL_MS = 60 * 1000;
 const DEFAULT_ALLOW =
   "fullscreen; autoplay; clipboard-write; microphone; camera";
 const DEFAULT_SANDBOX =
   "allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads";
+
+const activeIngressCards = new Set<DynamicIngressCard>();
+const connectionKeys = new WeakMap<object, symbol>();
+let sharedKeepAliveInterval: ReturnType<typeof setInterval> | null = null;
+let sharedKeepAliveInFlight = false;
+
+function getConnectionKey(connection: object): symbol {
+  const existing = connectionKeys.get(connection);
+  if (existing) return existing;
+  const key = Symbol("ha-connection");
+  connectionKeys.set(connection, key);
+  return key;
+}
+
+async function runSharedKeepAlive(): Promise<void> {
+  if (sharedKeepAliveInFlight) return;
+
+  // Prefer one card with an add-on slug per auth context so a single heartbeat
+  // covers all mounted cards sharing that session cookie.
+  const targets = new Map<
+    string | symbol,
+    {card: DynamicIngressCard; connectionKey: symbol | null}
+  >();
+  for (const card of activeIngressCards) {
+    const context = card.getKeepAliveContext();
+    if (!context) continue;
+    const existing = targets.get(context.key);
+    if (!existing || (!existing.card.hasAddonSlug() && card.hasAddonSlug())) {
+      targets.set(context.key, {card, connectionKey: context.connectionKey});
+    }
+  }
+  if (targets.size === 0) return;
+
+  sharedKeepAliveInFlight = true;
+  try {
+    await Promise.all(
+      [...targets.entries()].map(async ([key, entry]) => {
+        const replaced = await entry.card.keepAliveTick();
+        if (!replaced) return;
+        for (const peer of activeIngressCards) {
+          const peerContext = peer.getKeepAliveContext();
+          if (
+            peerContext &&
+            peerContext.key === key &&
+            peerContext.connectionKey === entry.connectionKey
+          ) {
+            peer.reloadIframe();
+          }
+        }
+      }),
+    );
+  } catch {
+    // Individual card refreshes handle their own errors
+  } finally {
+    sharedKeepAliveInFlight = false;
+  }
+}
+
+function registerActiveIngressCard(card: DynamicIngressCard): void {
+  activeIngressCards.add(card);
+  if (!sharedKeepAliveInterval) {
+    sharedKeepAliveInterval = setInterval(() => {
+      void runSharedKeepAlive();
+    }, KEEP_ALIVE_INTERVAL_MS);
+  }
+}
+
+function unregisterActiveIngressCard(card: DynamicIngressCard): void {
+  activeIngressCards.delete(card);
+  if (activeIngressCards.size === 0 && sharedKeepAliveInterval) {
+    clearInterval(sharedKeepAliveInterval);
+    sharedKeepAliveInterval = null;
+  }
+}
+
+function resolveSandboxAttribute(config?: IngressCardConfig): string | null {
+  if (config?.disable_sandbox) return null;
+  if (config?.sandbox !== undefined) return config.sandbox;
+  if (config?.allow_open_top_navigation) {
+    return `allow-top-navigation-by-user-activation ${DEFAULT_SANDBOX}`;
+  }
+  return DEFAULT_SANDBOX;
+}
+
+function joinIngressUrl(ingressUrl: string, subpath: string): string {
+  const baseIngress = ingressUrl.replace(/\/+$/, "");
+  if (!subpath) return `${baseIngress}/`;
+  if (subpath.startsWith("?") || subpath.startsWith("#")) {
+    return `${baseIngress}/${subpath}`;
+  }
+  return `${baseIngress}${subpath}`;
+}
 
 const BaseElement =
   typeof HTMLElement !== "undefined"
@@ -219,6 +324,18 @@ function resolveGridOptions(config?: IngressCardConfig): {
   };
 }
 
+function resolveLovelaceGridOptions(
+  config?: IngressCardConfig,
+): LovelaceGridOptions {
+  const layout = resolveGridOptions(config);
+  return {
+    columns: layout.grid_columns ?? "full",
+    min_columns: layout.grid_min_columns,
+    min_rows: layout.grid_min_rows,
+    rows: layout.grid_rows,
+  };
+}
+
 async function getAddonInfo(
   slug: string,
   hass: HomeAssistant,
@@ -272,6 +389,7 @@ class DynamicIngressCard extends BaseElement {
 
   private _config?: IngressCardConfig;
   private _hass?: HomeAssistant;
+  private _layout?: string;
   private _initialized = false;
   private _currentSrc: string | null = null;
   private _addonSlug: string | null = null;
@@ -281,7 +399,11 @@ class DynamicIngressCard extends BaseElement {
   private _initGen = 0;
   private _resolveSeq = 0;
   private _unsubTemplate: (() => void) | null = null;
-  private _refreshInterval: ReturnType<typeof setInterval> | null = null;
+  private _watchedConnection: HomeAssistant["connection"] | null = null;
+  private readonly _keepAliveFallbackKey = Symbol("ingress-card");
+  private readonly _onConnectionReady = (): void => {
+    void this._handleReconnect();
+  };
 
   public constructor() {
     super();
@@ -290,21 +412,39 @@ class DynamicIngressCard extends BaseElement {
     }
   }
 
+  public get layout(): string | undefined {
+    return this._layout;
+  }
+
+  public set layout(value: string | undefined) {
+    if (this._layout === value) return;
+    this._layout = value;
+    if (this._currentSrc) this._renderIframe(this._currentSrc);
+  }
+
   public setConfig(config: IngressCardConfig): void {
     if (!config) throw new Error("Invalid configuration for ingress-card");
     const prev = this._config;
     this._config = {...config};
     if (
       prev &&
-      (prev.allow !== config.allow || prev.sandbox !== config.sandbox)
+      (prev.allow !== config.allow ||
+        prev.sandbox !== config.sandbox ||
+        prev.disable_sandbox !== config.disable_sandbox ||
+        prev.allow_open_top_navigation !== config.allow_open_top_navigation ||
+        prev.hide_background !== config.hide_background ||
+        prev.height !== config.height ||
+        prev.aspect_ratio !== config.aspect_ratio)
     ) {
-      // Rebuild the iframe so revoked permissions take effect immediately
+      // Rebuild the iframe so changed permissions or layout settings take effect
       this._currentSrc = null;
     }
     const rawTarget = cleanTarget(
       this._config.url ?? this._config.addon ?? this._config.panel ?? "",
     );
     if (!rawTarget) {
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
       this._renderPlaceholder();
     } else if (this._initialized && this._hass) {
       this._init(this._hass);
@@ -317,6 +457,7 @@ class DynamicIngressCard extends BaseElement {
     const nextUserId = hass?.user?.id ?? null;
     const userChanged = prevUserId !== nextUserId;
     this._hass = hass;
+    this._watchConnection();
     if (userChanged) {
       this._ingressSession = null;
       this._ingressSessionUserId = null;
@@ -340,6 +481,8 @@ class DynamicIngressCard extends BaseElement {
     if (!this.shadowRoot && typeof this.attachShadow === "function") {
       this.attachShadow({mode: "open"});
     }
+    this._watchConnection();
+    if (this._isIngressTarget) this._startKeepAlive();
     const rawTarget = cleanTarget(
       this._config?.url ?? this._config?.addon ?? this._config?.panel ?? "",
     );
@@ -347,30 +490,99 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public disconnectedCallback(): void {
+    this._unwatchConnection();
     if (this._unsubTemplate) {
       this._unsubTemplate();
       this._unsubTemplate = null;
     }
-    if (this._refreshInterval) {
-      clearInterval(this._refreshInterval);
-      this._refreshInterval = null;
-    }
+    this._stopKeepAlive();
     this._initialized = false;
   }
 
-  private _startKeepAlive(): void {
-    if (!this._refreshInterval) {
-      this._refreshInterval = setInterval(() => {
-        void this._refreshIngressSession();
-      }, KEEP_ALIVE_INTERVAL_MS);
+  /**
+   * Returns a key grouping cards that share the same user and connection.
+   * Cards without an authenticated user id are kept isolated.
+   */
+  public getKeepAliveContext(): {
+    key: string | symbol;
+    connectionKey: symbol;
+  } | null {
+    if (!this._isIngressTarget || !this._hass) return null;
+    const ownerId = this._hass.user?.id ?? null;
+    const connectionKey = getConnectionKey(this._hass.connection);
+    return {
+      connectionKey,
+      key: ownerId ? `user:${ownerId}` : this._keepAliveFallbackKey,
+    };
+  }
+
+  public hasAddonSlug(): boolean {
+    return this._addonSlug !== null;
+  }
+
+  public async keepAliveTick(): Promise<boolean> {
+    const previousSession = this._hass
+      ? this._getCachedSession(this._hass)
+      : null;
+    const nextSession = await this._refreshIngressSession();
+    return Boolean(
+      previousSession && nextSession && nextSession !== previousSession,
+    );
+  }
+
+  public reloadIframe(): void {
+    if (!this._currentSrc || !this.shadowRoot) return;
+    if (typeof this.shadowRoot.querySelector !== "function") return;
+    const iframe = this.shadowRoot.querySelector("iframe");
+    if (iframe && "src" in iframe) {
+      (iframe as {src: string}).src = this._currentSrc;
     }
   }
 
-  private _stopKeepAlive(): void {
-    if (this._refreshInterval) {
-      clearInterval(this._refreshInterval);
-      this._refreshInterval = null;
+  private _watchConnection(): void {
+    const connection = this._hass?.connection ?? null;
+    if (connection === this._watchedConnection) return;
+    this._unwatchConnection();
+    if (connection && typeof connection.addEventListener === "function") {
+      connection.addEventListener("ready", this._onConnectionReady);
+      this._watchedConnection = connection;
     }
+  }
+
+  private _unwatchConnection(): void {
+    if (
+      this._watchedConnection &&
+      typeof this._watchedConnection.removeEventListener === "function"
+    ) {
+      this._watchedConnection.removeEventListener(
+        "ready",
+        this._onConnectionReady,
+      );
+    }
+    this._watchedConnection = null;
+  }
+
+  private async _handleReconnect(): Promise<void> {
+    if (!this._isIngressTarget || !this._hass || !this._currentSrc) return;
+    const hassRef = this._hass;
+    const ownerId = hassRef.user?.id ?? null;
+    const session = await this._refreshIngressSession();
+    if (
+      !session ||
+      !this._isIngressTarget ||
+      !this._isSameAuthContext(hassRef, ownerId)
+    ) {
+      return;
+    }
+    this.reloadIframe();
+  }
+
+  private _startKeepAlive(): void {
+    registerActiveIngressCard(this);
+  }
+
+  private _stopKeepAlive(): void {
+    unregisterActiveIngressCard(this);
   }
 
   private _init(hass: HomeAssistant): void {
@@ -628,10 +840,7 @@ class DynamicIngressCard extends BaseElement {
         if (seq !== this._resolveSeq) return;
         if (!session) return;
 
-        const baseIngress = info.ingress_url.replace(/\/+$/, "");
-        resolvedUrl = addonMatch.subpath
-          ? `${baseIngress}${addonMatch.subpath}`
-          : `${baseIngress}/`;
+        resolvedUrl = joinIngressUrl(info.ingress_url, addonMatch.subpath);
       } catch (err: unknown) {
         if (seq !== this._resolveSeq) return;
         this._showError(
@@ -649,6 +858,16 @@ class DynamicIngressCard extends BaseElement {
       this._isIngressTarget = false;
       this._stopKeepAlive();
       this._showError("Only http and https URLs can be embedded.");
+      return;
+    }
+
+    if (isMixedContentUrl(resolvedUrl)) {
+      this._addonSlug = null;
+      this._isIngressTarget = false;
+      this._stopKeepAlive();
+      this._showError(
+        "Cannot embed an insecure http:// URL inside an https:// Home Assistant page.",
+      );
       return;
     }
 
@@ -797,18 +1016,26 @@ class DynamicIngressCard extends BaseElement {
     if (!this.shadowRoot) return;
 
     const title = this._config?.title;
+    const fillLayout = this._layout === "panel" || this._layout === "grid";
     const defaultHeight = "calc(100dvh - var(--header-height, 64px))";
-    const height = safeCssValue(
-      this._config?.height ?? defaultHeight,
-      defaultHeight,
-    );
+    const rawHeight = this._config?.height;
+    const height =
+      fillLayout && !rawHeight
+        ? "100%"
+        : safeCssValue(rawHeight ?? defaultHeight, defaultHeight);
     const rawAspect = this._config?.aspect_ratio;
     const parsedAspect = parseAspectRatio(rawAspect);
     const aspectRatio = parsedAspect ? safeCssValue(parsedAspect, "") : "";
     const isAspect = Boolean(aspectRatio);
     const paddingStyle = isAspect ? `padding-top: ${aspectRatio};` : "";
     const allow = this._config?.allow ?? DEFAULT_ALLOW;
-    const sandbox = this._config?.sandbox ?? DEFAULT_SANDBOX;
+    const sandbox = resolveSandboxAttribute(this._config);
+    const cardClass = this._config?.hide_background
+      ? ' class="hide-background"'
+      : "";
+    const iframeTitleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+    const sandboxAttr =
+      sandbox === null ? "" : ` sandbox="${escapeHtml(sandbox)}"`;
 
     const headerHtml = title
       ? `<h1 class="card-header">${escapeHtml(title)}</h1>`
@@ -824,10 +1051,17 @@ class DynamicIngressCard extends BaseElement {
           padding: 0;
         }
         ha-card {
+          display: flex;
+          flex-direction: column;
           overflow: hidden;
           height: 100%;
           width: 100%;
           box-sizing: border-box;
+        }
+        ha-card.hide-background {
+          background: transparent;
+          box-shadow: none;
+          border: none;
         }
         .card-header {
           color: var(--ha-card-header-color, --primary-text-color);
@@ -840,6 +1074,8 @@ class DynamicIngressCard extends BaseElement {
         }
         #root {
           position: relative;
+          flex: ${isAspect ? "none" : "1"};
+          min-height: 0;
           width: 100%;
           height: ${isAspect ? "0" : height};
           ${paddingStyle}
@@ -854,13 +1090,12 @@ class DynamicIngressCard extends BaseElement {
           display: block;
         }
       </style>
-      <ha-card>
+      <ha-card${cardClass}>
         ${headerHtml}
         <div id="root">
           <iframe
-            src="${escapeHtml(src)}"
-            allow="${escapeHtml(allow)}"
-            sandbox="${escapeHtml(sandbox)}"
+            src="${escapeHtml(src)}"${iframeTitleAttr}
+            allow="${escapeHtml(allow)}"${sandboxAttr}
           ></iframe>
         </div>
       </ha-card>
@@ -911,6 +1146,10 @@ class DynamicIngressCard extends BaseElement {
     return 4 + (title ? 1 : 0);
   }
 
+  public getGridOptions(): LovelaceGridOptions {
+    return resolveLovelaceGridOptions(this._config);
+  }
+
   public getLayoutOptions(): {
     grid_columns?: number;
     grid_rows: number | "auto";
@@ -926,6 +1165,14 @@ export {
   clearIngressCookie,
   formatError,
   resolveGridOptions,
+  resolveLovelaceGridOptions,
+  resolveSandboxAttribute,
   setIngressCookie,
 };
-export type {AddonInfo, GridOptions, HomeAssistant, IngressCardConfig};
+export type {
+  AddonInfo,
+  GridOptions,
+  HomeAssistant,
+  IngressCardConfig,
+  LovelaceGridOptions,
+};

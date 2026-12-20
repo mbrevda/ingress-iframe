@@ -54,6 +54,26 @@ function isSafeFrameUrl(value: string): boolean {
 }
 
 /**
+ * Reports whether loading the URL inside the current page would be blocked as
+ * mixed content (an http URL inside an https page).
+ */
+function isMixedContentUrl(
+  value: string,
+  pageHref: string | undefined = typeof location === "undefined"
+    ? undefined
+    : location.href,
+): boolean {
+  if (!pageHref) return false;
+  try {
+    const page = new URL(pageHref);
+    if (page.protocol !== "https:") return false;
+    return new URL(value, page).protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Returns the value when it is safe to place inside a CSS declaration, or the
  * fallback when it contains characters that could end the declaration, the
  * rule, or the surrounding style element.
@@ -136,10 +156,20 @@ function extractAddonSlug(
   if (localTarget.startsWith("/api/hassio_ingress/")) return null;
 
   const normalized = localTarget.replace(/^\/+/, "");
-  const [firstPart, ...rest] = normalized.split("/");
+  const [rawFirstPart, ...rest] = normalized.split("/");
+  if (!rawFirstPart) return null;
+
+  const queryOrHashIndex = rawFirstPart.search(/[?#]/);
+  const firstPart =
+    queryOrHashIndex === -1
+      ? rawFirstPart
+      : rawFirstPart.slice(0, queryOrHashIndex);
   if (!firstPart) return null;
 
-  const subpath = rest.length > 0 ? `/${rest.join("/")}` : "";
+  const firstSuffix =
+    queryOrHashIndex === -1 ? "" : rawFirstPart.slice(queryOrHashIndex);
+  const restPath = rest.length > 0 ? `/${rest.join("/")}` : "";
+  const subpath = `${firstSuffix}${restPath}`;
   const panelAddon = findPanelAddon(firstPart, panels);
   if (panelAddon) return {addonSlug: panelAddon, subpath};
 
@@ -155,6 +185,7 @@ export {
   extractAddonSlug,
   findPanelAddon,
   getPanelSlug,
+  isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
