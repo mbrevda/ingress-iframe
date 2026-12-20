@@ -35,6 +35,33 @@ function parseAspectRatio(value?: string | null): string | null {
   return trimmed;
 }
 
+const FRAME_URL_BASE = "http://localhost/";
+
+/**
+ * Reports whether a URL may be loaded in the card's iframe. Only http and
+ * https URLs, including relative paths, are allowed, so schemes such as
+ * `javascript:` and `data:` cannot run in the Home Assistant origin.
+ */
+function isSafeFrameUrl(value: string): boolean {
+  try {
+    const base =
+      typeof location === "undefined" ? FRAME_URL_BASE : location.href;
+    const {protocol} = new URL(value, base);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns the value when it is safe to place inside a CSS declaration, or the
+ * fallback when it contains characters that could end the declaration, the
+ * rule, or the surrounding style element.
+ */
+function safeCssValue(value: string, fallback: string): string {
+  return /^[^;{}<>"'\\]*$/.test(value) ? value : fallback;
+}
+
 function stripOrigin(target: string): string {
   if (typeof location !== "undefined" && target.startsWith(location.origin)) {
     return target.slice(location.origin.length);
@@ -128,8 +155,10 @@ export {
   extractAddonSlug,
   findPanelAddon,
   getPanelSlug,
+  isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  safeCssValue,
   stripOrigin,
 };
 export type {HassPanelInfo};

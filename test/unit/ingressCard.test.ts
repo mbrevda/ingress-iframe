@@ -837,4 +837,126 @@ void describe("DynamicIngressCard", () => {
     assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/newtok/"));
     card.disconnectedCallback();
   });
+
+  void describe("untrusted values in rendered HTML", () => {
+    const payload = '"><img src=x onerror=alert(1)>';
+
+    void it("escapes the title in the placeholder and the iframe header", async () => {
+      const {card, shadow} = createTestCard();
+      card.setConfig({title: payload, type: "custom:ingress-card"});
+      assert.ok(
+        shadow.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"),
+      );
+      assert.ok(!shadow.innerHTML.includes("<img"));
+
+      card.setConfig({
+        title: payload,
+        type: "custom:ingress-card",
+        url: "https://example.com",
+      });
+      card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes('<h1 class="card-header">&quot;'));
+      assert.ok(!shadow.innerHTML.includes("<img"));
+      card.disconnectedCallback();
+    });
+
+    void it("escapes the iframe src, allow, and sandbox attributes", async () => {
+      const {card, shadow} = createTestCard();
+      card.setConfig({
+        allow: payload,
+        sandbox: payload,
+        type: "custom:ingress-card",
+        url: `https://example.com/${payload}`,
+      });
+      card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes("<iframe"));
+      assert.ok(!shadow.innerHTML.includes("<img"));
+      assert.ok(!shadow.innerHTML.includes('"><'));
+      card.disconnectedCallback();
+    });
+
+    void it("ignores height values that could break out of the style block", async () => {
+      const {card, shadow} = createTestCard();
+      card.setConfig({
+        height: "1px}</style><img src=x onerror=alert(1)>",
+        type: "custom:ingress-card",
+      });
+      assert.ok(shadow.innerHTML.includes("min-height: 240px;"));
+      assert.ok(!shadow.innerHTML.includes("<img"));
+
+      card.setConfig({
+        aspect_ratio: "1%;}</style><img src=x>",
+        height: "1px;}</style><img src=x>",
+        type: "custom:ingress-card",
+        url: "https://example.com",
+      });
+      card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes("<iframe"));
+      assert.ok(!shadow.innerHTML.includes("<img"));
+      card.disconnectedCallback();
+    });
+
+    void it("refuses to embed javascript: URLs from templates", async () => {
+      // Built at runtime so the no-script-url lint rule does not flag the test
+      const scriptScheme = ["java", "script:"].join("");
+      const {card, shadow} = createTestCard();
+      card.setConfig({type: "custom:ingress-card", url: "{{ states('x') }}"});
+      const hass = createMockHass(() => Promise.reject(new Error("unused")));
+      hass.connection.subscribeMessage = <T>(
+        callback: (result: T) => void,
+      ): Promise<() => void> => {
+        callback(`${scriptScheme}alert(document.domain)` as T);
+        return Promise.resolve(() => {
+          /* empty */
+        });
+      };
+      card.hass = hass;
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes("Ingress Card Error:"));
+      assert.ok(!shadow.innerHTML.includes("<iframe"));
+      assert.ok(!shadow.innerHTML.includes(scriptScheme));
+      card.disconnectedCallback();
+    });
+  });
+
+  void it("does not load a direct ingress URL when no session can be created", async () => {
+    const {card, shadow} = createTestCard();
+    card.setConfig({
+      type: "custom:ingress-card",
+      url: "/api/hassio_ingress/direct123",
+    });
+    card.hass = createMockHass(() =>
+      Promise.reject({code: "unauthorized", message: "Unauthorized"}),
+    );
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("Ingress Card Error:"));
+    assert.ok(!shadow.innerHTML.includes("<iframe"));
+    card.disconnectedCallback();
+  });
+
+  void it("rebuilds the iframe when sandbox or allow changes for the same URL", async () => {
+    const {card, shadow} = createTestCard();
+    card.setConfig({
+      allow: "camera; microphone",
+      type: "custom:ingress-card",
+      url: "https://example.com",
+    });
+    card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes('allow="camera; microphone"'));
+
+    card.setConfig({
+      allow: "fullscreen",
+      sandbox: "allow-scripts",
+      type: "custom:ingress-card",
+      url: "https://example.com",
+    });
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes('allow="fullscreen"'));
+    assert.ok(shadow.innerHTML.includes('sandbox="allow-scripts"'));
+    card.disconnectedCallback();
+  });
 });
