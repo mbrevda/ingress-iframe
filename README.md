@@ -35,7 +35,7 @@ Embed any add-on interface (Node-RED, ESPHome, Zigbee2MQTT, Grafana, Music Assis
 The official Home Assistant `iframe` / `webpage` card works for standard external websites, but when pointing to Home Assistant add-on panel routes (e.g. `/a0d7b954_nodered` or `/d5369777_music_assistant`):
 
 1. **It works on Desktop Chrome** because desktop web sessions share browser storage credentials across same-origin frames.
-2. **It hangs forever on the mobile Companion App** because the mobile app authenticates through a native Android/iOS bridge (`window.externalAuth`) available only to the root window. Sandboxed iframes don't inherit this bridge, leaving nested Home Assistant sessions unauthenticated.
+2. **It hangs forever on the mobile Companion App** because the mobile app authenticates through a native Android/iOS bridge (`window.externalAuth`) available only to the root window. Sandboxed iframes do not inherit this bridge, leaving nested Home Assistant sessions unauthenticated.
 
 **Ingress Card** drops directly in place of the core `iframe` card. It detects add-on and panel routes, establishes an authenticated Ingress session via Home Assistant's WebSocket connection, and embeds the add-on's direct web stream.
 
@@ -43,7 +43,7 @@ The official Home Assistant `iframe` / `webpage` card works for standard externa
 
 ## Drop-In Replacement
 
-Ingress Card supports the exact same configuration schema as the official Webpage card:
+Ingress Card accepts the core Webpage card configuration options (`url`, `title`, `aspect_ratio`, `allow`, `hide_background`, `allow_open_top_navigation`, `disable_sandbox`) plus extensions for `addon`, `panel`, `height`, `grid_options`, `sandbox`, and Jinja template values:
 
 ```yaml
 # Before (Standard Home Assistant Iframe Card)
@@ -61,13 +61,15 @@ aspect_ratio: 50%
 
 ## Features
 
-- **Full Visual Editor Support**: Configure all options interactively in the Home Assistant UI with live preview or switch directly to YAML.
-- **100% Drop-In Compatible**: Supports `url`, `title`, `aspect_ratio`, `allow`, and `sandbox` matching core Home Assistant behavior.
-- **Mobile Companion App Support**: Works seamlessly on Android and iOS companion apps.
-- **Header & Tab Preservation**: Keeps your Lovelace top navigation, tabs, and sidebar visible.
-- **Universal Add-on Resolution**: Accepts direct add-on slugs (`a0d7b954_nodered`, `core_ssh`), sidebar panel routes (`/esphome`, `/zigbee2mqtt`), subpaths (`/esphome/devices`), or external URLs (`https://...`).
-- **Live Jinja Templating**: Change embedded panels or URLs dynamically via templates (e.g. `{{ states('input_text.active_dashboard') }}`).
-- **Session Keep-Alive**: Background heartbeat maintains Supervisor Ingress sessions for wall tablets and continuous displays.
+- **Visual editor**: Card options are edited in the Home Assistant UI with live preview or in YAML.
+- **Webpage card compatibility**: Supports the seven core Webpage card options alongside add-on and layout extensions.
+- **Mobile companion apps**: Works on the Android and iOS companion apps.
+- **Header and tab preservation**: Keeps the Lovelace top navigation, tabs, and sidebar visible.
+- **Add-on and URL resolution**: Accepts add-on slugs (`a0d7b954_nodered`, `core_ssh`), sidebar panel routes (`/esphome`, `/zigbee2mqtt`), subpaths (`/esphome/devices`), query strings (`a0d7b954_nodered?theme=dark`), or external URLs (`https://...`).
+- **Jinja templating**: Updates embedded panels or URLs when template values change (for example, `{{ states('input_text.active_dashboard') }}`).
+- **Session keep-alive and reconnect recovery**: Uses one shared 60-second heartbeat timer per user ID and connection, isolates sessions by user ID, and reloads the iframe with a refreshed session after a WebSocket reconnect or session replacement.
+- **Mixed-content protection**: Displays an error card instead of a blocked iframe when an `http://` URL is configured inside an `https://` Home Assistant page.
+- **Panel and grid layouts**: Fills the available height in `panel` and `grid` layouts when neither `aspect_ratio` nor `height` is set.
 
 ---
 
@@ -132,15 +134,18 @@ url: "{{ '5c53de3b_esphome' if is_state('input_boolean.show_esphome', 'on') else
 
 ## Configuration Reference
 
-| Option                    | Type     | Default                                                                                                    | Description                                                                             |
-| ------------------------- | -------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `url` / `addon` / `panel` | `string` | **Required**                                                                                               | Addon slug (e.g. `5c53de3b_esphome`), panel route (`/esphome`), Jinja template, or URL. |
-| `title`                   | `string` | `undefined`                                                                                                | Optional card header title.                                                             |
-| `aspect_ratio`            | `string` | `undefined`                                                                                                | Responsive ratio (e.g. `16:9`, `4:3`, `1:1`, `21:9`, `56.25%`, `50%`).                  |
-| `height`                  | `string` | `calc(100dvh - var(--header-height, 64px))`                                                                | Custom CSS height (e.g. `600px`, `80vh`) used when `aspect_ratio` is omitted.           |
-| `grid_options`            | `object` | `{columns: "full", rows: 8}`                                                                               | Lovelace Sections grid layout options (`columns`, `rows`, `min_columns`, `min_rows`).   |
-| `allow`                   | `string` | `fullscreen; autoplay; clipboard-write; microphone; camera`                                                | Iframe `allow` feature policy attribute.                                                |
-| `sandbox`                 | `string` | `allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads` | Iframe `sandbox` attribute.                                                             |
+| Option                      | Type      | Default                                                                                                    | Description                                                                                                                             |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `url` / `addon` / `panel`   | `string`  | **Required**                                                                                               | Add-on slug (for example, `5c53de3b_esphome`), panel route (`/esphome`), Jinja template, or URL; `addon` and `panel` alias `url`        |
+| `title`                     | `string`  | `undefined`                                                                                                | Optional card header title and iframe `title` attribute                                                                                 |
+| `aspect_ratio`              | `string`  | `undefined`                                                                                                | Responsive ratio (for example, `16:9`, `4:3`, `1:1`, `21:9`, `56.25%`, `50%`)                                                           |
+| `height`                    | `string`  | `calc(100dvh - var(--header-height, 64px))` (`100%` in `panel` and `grid` layouts)                         | Custom CSS height (for example, `600px`, `80vh`) used when `aspect_ratio` is omitted                                                    |
+| `hide_background`           | `boolean` | `false`                                                                                                    | Removes the card background, border, and shadow                                                                                         |
+| `grid_options`              | `object`  | `{columns: "full", rows: 8}` (`rows: "auto"` when `aspect_ratio` is set)                                   | Lovelace Sections grid layout options (`columns`, `rows`, `min_columns`, `min_rows`)                                                    |
+| `allow`                     | `string`  | `fullscreen; autoplay; clipboard-write; microphone; camera`                                                | Iframe `allow` feature policy attribute (core Webpage card default is `fullscreen`)                                                     |
+| `sandbox`                   | `string`  | `allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads` | Custom iframe `sandbox` attribute value (card extension; overrides `allow_open_top_navigation`; ignored if `disable_sandbox` is `true`) |
+| `allow_open_top_navigation` | `boolean` | `false`                                                                                                    | Adds `allow-top-navigation-by-user-activation` to the default `sandbox` attribute                                                       |
+| `disable_sandbox`           | `boolean` | `false`                                                                                                    | Omits the `sandbox` attribute from the iframe                                                                                           |
 
 ---
 

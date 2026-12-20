@@ -959,4 +959,229 @@ void describe("DynamicIngressCard", () => {
     assert.ok(shadow.innerHTML.includes('sandbox="allow-scripts"'));
     card.disconnectedCallback();
   });
+
+  void it("supports hide_background, allow_open_top_navigation, disable_sandbox, and iframe title", async () => {
+    const {card, shadow} = createTestCard();
+    card.setConfig({
+      allow_open_top_navigation: true,
+      hide_background: true,
+      title: 'Panel "A"',
+      type: "custom:ingress-card",
+      url: "https://example.com",
+    });
+    card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes('<ha-card class="hide-background">'));
+    assert.ok(shadow.innerHTML.includes('title="Panel &quot;A&quot;"'));
+    assert.ok(
+      shadow.innerHTML.includes("allow-top-navigation-by-user-activation"),
+    );
+
+    card.setConfig({
+      disable_sandbox: true,
+      hide_background: false,
+      type: "custom:ingress-card",
+      url: "https://example.com",
+    });
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("<ha-card>"));
+    assert.ok(!shadow.innerHTML.includes("sandbox="));
+    card.disconnectedCallback();
+  });
+
+  void it("returns grid options for Lovelace sections view", () => {
+    const card = new DynamicIngressCard();
+    card.setConfig({type: "custom:ingress-card", url: "/esphome"});
+    assert.deepEqual(card.getGridOptions(), {
+      columns: "full",
+      min_columns: 1,
+      min_rows: 2,
+      rows: 8,
+    });
+
+    card.setConfig({
+      aspect_ratio: "16:9",
+      type: "custom:ingress-card",
+      url: "/esphome",
+    });
+    assert.deepEqual(card.getGridOptions(), {
+      columns: "full",
+      min_columns: 1,
+      min_rows: 2,
+      rows: "auto",
+    });
+
+    card.setConfig({
+      grid_options: {columns: 6, min_columns: 2, min_rows: 3, rows: 5},
+      type: "custom:ingress-card",
+      url: "/esphome",
+    });
+    assert.deepEqual(card.getGridOptions(), {
+      columns: 6,
+      min_columns: 2,
+      min_rows: 3,
+      rows: 5,
+    });
+  });
+
+  void it("fills available height in panel and grid layouts unless height is set", async () => {
+    const {card, shadow} = createTestCard();
+    card.layout = "panel";
+    card.setConfig({type: "custom:ingress-card", url: "https://example.com"});
+    card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("height: 100%;"));
+
+    card.layout = "grid";
+    assert.ok(shadow.innerHTML.includes("height: 100%;"));
+
+    card.setConfig({
+      height: "420px",
+      type: "custom:ingress-card",
+      url: "https://example.com",
+    });
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes("height: 420px;"));
+    card.disconnectedCallback();
+  });
+
+  void it("preserves slash before query string or fragment on bare add-on slugs", async () => {
+    const {card, shadow} = createTestCard();
+    card.setConfig({
+      type: "custom:ingress-card",
+      url: "5c53de3b_esphome?theme=dark",
+    });
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/q123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      return Promise.resolve({session: "tok-q"});
+    });
+    await delay(0);
+    assert.ok(
+      shadow.innerHTML.includes('src="/api/hassio_ingress/q123/?theme=dark"'),
+    );
+    card.disconnectedCallback();
+  });
+
+  void it("refreshes session and reloads the iframe on WebSocket reconnect", async () => {
+    const handlers: (() => void)[] = [];
+    let validateCalls = 0;
+    let reloadedSrc: string | null = null;
+    const card = new DynamicIngressCard();
+    const shadow = {
+      innerHTML: "",
+      querySelector: (selector: string): {src: string} | null =>
+        selector === "iframe"
+          ? {
+              set src(value: string) {
+                reloadedSrc = value;
+              },
+            }
+          : null,
+    };
+    Object.defineProperty(card, "shadowRoot", {value: shadow, writable: true});
+
+    const hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/reconnect123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        validateCalls += 1;
+        return Promise.resolve(null);
+      }
+      return Promise.resolve({session: "tok-reconnect"});
+    });
+    hass.connection.addEventListener = (
+      event: "ready",
+      callback: () => void,
+    ): void => {
+      if (event === "ready") handlers.push(callback);
+    };
+    hass.connection.removeEventListener = (
+      event: "ready",
+      callback: () => void,
+    ): void => {
+      if (event !== "ready") return;
+      const idx = handlers.indexOf(callback);
+      if (idx !== -1) handlers.splice(idx, 1);
+    };
+
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = hass;
+    await delay(0);
+    assert.equal(handlers.length, 1);
+
+    handlers[0]();
+    await delay(0);
+    assert.equal(validateCalls, 1);
+    assert.equal(reloadedSrc, "/api/hassio_ingress/reconnect123/");
+
+    card.disconnectedCallback();
+    assert.equal(handlers.length, 0);
+  });
+
+  void it("reports session replacement in keepAliveTick when validation fails", async () => {
+    const {card} = createTestCard();
+    let sessions = 0;
+    card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        return Promise.resolve({
+          ingress_url: "/api/hassio_ingress/keep123/",
+          slug: "5c53de3b_esphome",
+        });
+      }
+      if (params.type === "supervisor/ingress/validate_session") {
+        return Promise.reject(new Error("Expired"));
+      }
+      sessions += 1;
+      return Promise.resolve({session: `tok-${sessions}`});
+    });
+    await delay(0);
+
+    const replaced = await card.keepAliveTick();
+    assert.equal(replaced, true);
+    card.disconnectedCallback();
+  });
+
+  void it("blocks insecure http URLs when Home Assistant is served over https", async () => {
+    const originalLocation = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "location",
+    );
+    Object.defineProperty(globalThis, "location", {
+      configurable: true,
+      value: {
+        host: "ha.example.com",
+        href: "https://ha.example.com/lovelace/0",
+        origin: "https://ha.example.com",
+        protocol: "https:",
+      },
+    });
+    try {
+      const {card, shadow} = createTestCard();
+      card.setConfig({
+        type: "custom:ingress-card",
+        url: "http://192.168.1.50:8080",
+      });
+      card.hass = createMockHass(() => Promise.reject(new Error("unused")));
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes("insecure http:// URL"));
+      assert.ok(!shadow.innerHTML.includes("<iframe"));
+      card.disconnectedCallback();
+    } finally {
+      if (originalLocation) {
+        Object.defineProperty(globalThis, "location", originalLocation);
+      } else {
+        Reflect.deleteProperty(globalThis, "location");
+      }
+    }
+  });
 });
