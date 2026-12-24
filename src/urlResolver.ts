@@ -54,6 +54,27 @@ function isSafeFrameUrl(value: string): boolean {
 }
 
 /**
+ * Returns the normalized path of a URL that the browser would load from the
+ * Ingress proxy on the current host, or null for any other URL. Matching the
+ * resolved URL covers spellings such as `/./api/hassio_ingress/` and
+ * `//host/api/hassio_ingress/`, which also receive the Ingress cookie.
+ */
+function resolveIngressPath(value: string): string | null {
+  try {
+    const page = new URL(
+      typeof location === "undefined" ? FRAME_URL_BASE : location.href,
+    );
+    const {hash, host, pathname, search} = new URL(value, page);
+    if (host !== page.host || !pathname.startsWith("/api/hassio_ingress/")) {
+      return null;
+    }
+    return `${pathname}${search}${hash}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Reports whether loading the URL inside the current page would be blocked as
  * mixed content (an http URL inside an https page).
  */
@@ -189,6 +210,7 @@ export {
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  resolveIngressPath,
   safeCssValue,
   stripOrigin,
 };
