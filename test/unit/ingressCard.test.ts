@@ -922,20 +922,25 @@ void describe("DynamicIngressCard", () => {
     });
   });
 
-  void it("does not load a direct ingress URL when no session can be created", async () => {
-    const {card, shadow} = createTestCard();
-    card.setConfig({
-      type: "custom:ingress-card",
-      url: "/api/hassio_ingress/direct123",
+  for (const url of [
+    "/api/hassio_ingress/direct123",
+    "/./api/hassio_ingress/direct123",
+    "/x/../api/hassio_ingress/direct123",
+    "//localhost/api/hassio_ingress/direct123",
+    String.raw`\api\hassio_ingress\direct123`,
+  ]) {
+    void it(`does not load ${url} when no session can be created`, async () => {
+      const {card, shadow} = createTestCard();
+      card.setConfig({type: "custom:ingress-card", url});
+      card.hass = createMockHass(() =>
+        Promise.reject({code: "unauthorized", message: "Unauthorized"}),
+      );
+      await delay(0);
+      assert.ok(shadow.innerHTML.includes("Ingress Card Error:"));
+      assert.ok(!shadow.innerHTML.includes("<iframe"));
+      card.disconnectedCallback();
     });
-    card.hass = createMockHass(() =>
-      Promise.reject({code: "unauthorized", message: "Unauthorized"}),
-    );
-    await delay(0);
-    assert.ok(shadow.innerHTML.includes("Ingress Card Error:"));
-    assert.ok(!shadow.innerHTML.includes("<iframe"));
-    card.disconnectedCallback();
-  });
+  }
 
   void it("rebuilds the iframe when sandbox or allow changes for the same URL", async () => {
     const {card, shadow} = createTestCard();
@@ -957,6 +962,32 @@ void describe("DynamicIngressCard", () => {
     await delay(0);
     assert.ok(shadow.innerHTML.includes('allow="fullscreen"'));
     assert.ok(shadow.innerHTML.includes('sandbox="allow-scripts"'));
+    card.disconnectedCallback();
+  });
+
+  void it("removes the iframe at once when its permissions change", async () => {
+    const {card, shadow} = createTestCard();
+    const config = {
+      allow: "camera; microphone",
+      type: "custom:ingress-card",
+      url: "/5c53de3b_esphome",
+    };
+    let holdLookup = false;
+    card.setConfig(config);
+    card.hass = createMockHass((params) => {
+      if (params.type === "supervisor/ingress/info") {
+        if (holdLookup) return Promise.withResolvers<unknown>().promise;
+        return Promise.resolve({ingress_url: "/api/hassio_ingress/abc123/"});
+      }
+      return Promise.resolve({session: "tok-1"});
+    });
+    await delay(0);
+    assert.ok(shadow.innerHTML.includes('allow="camera; microphone"'));
+
+    holdLookup = true;
+    card.setConfig({...config, allow: "fullscreen"});
+    await delay(0);
+    assert.ok(!shadow.innerHTML.includes("<iframe"));
     card.disconnectedCallback();
   });
 

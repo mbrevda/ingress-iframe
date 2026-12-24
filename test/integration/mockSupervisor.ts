@@ -306,11 +306,10 @@ function extractCookie(
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+  return text.replaceAll(
+    /[&<>"']/g,
+    (char) => `&#${char.codePointAt(0) ?? 0};`,
+  );
 }
 
 function handleIngressProxy(

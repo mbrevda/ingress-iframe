@@ -7,6 +7,7 @@ import {
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  resolveIngressPath,
   safeCssValue,
   stripOrigin,
 } from "#src/urlResolver.ts";
@@ -176,6 +177,28 @@ void describe("urlResolver", () => {
       assert.equal(isSafeFrameUrl("java\tscript:alert(1)"), false);
       assert.equal(isSafeFrameUrl("data:text/html,<script>1</script>"), false);
       assert.equal(isSafeFrameUrl("blob:https://example.com/x"), false);
+    });
+  });
+
+  void describe("resolveIngressPath", () => {
+    void it("normalizes same-host ingress URLs", () => {
+      for (const url of [
+        "/api/hassio_ingress/abc/?a=1#b",
+        "/x/../api/hassio_ingress/abc/?a=1#b",
+        "//localhost/api/hassio_ingress/abc/?a=1#b",
+      ]) {
+        assert.equal(resolveIngressPath(url), "/api/hassio_ingress/abc/?a=1#b");
+      }
+    });
+
+    void it("returns null for other URLs", () => {
+      assert.equal(resolveIngressPath("/5c53de3b_esphome"), null);
+      assert.equal(resolveIngressPath("/api/hassio_ingress/../states"), null);
+      assert.equal(
+        resolveIngressPath("https://example.com/api/hassio_ingress/abc/"),
+        null,
+      );
+      assert.equal(resolveIngressPath("http://["), null);
     });
   });
 

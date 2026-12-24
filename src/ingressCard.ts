@@ -6,6 +6,7 @@ import {
   isSafeFrameUrl,
   isTemplate,
   parseAspectRatio,
+  resolveIngressPath,
   safeCssValue,
   stripOrigin,
 } from "#src/urlResolver.ts";
@@ -436,8 +437,10 @@ class DynamicIngressCard extends BaseElement {
         prev.height !== config.height ||
         prev.aspect_ratio !== config.aspect_ratio)
     ) {
-      // Rebuild the iframe so changed permissions or layout settings take effect
+      // Remove the iframe now, so revoked permissions end even if the URL
+      // cannot be resolved again, and rebuild it with the new settings
       this._currentSrc = null;
+      if (this.shadowRoot) this.shadowRoot.innerHTML = "";
     }
     const rawTarget = cleanTarget(
       this._config.url ?? this._config.addon ?? this._config.panel ?? "",
@@ -794,7 +797,8 @@ class DynamicIngressCard extends BaseElement {
     const localTarget = stripOrigin(cleaned);
 
     // Direct Ingress URL (/api/hassio_ingress/...)
-    if (localTarget.startsWith("/api/hassio_ingress/")) {
+    const ingressPath = resolveIngressPath(localTarget);
+    if (ingressPath) {
       this._addonSlug = null;
       this._isIngressTarget = true;
       this._startKeepAlive();
@@ -808,7 +812,7 @@ class DynamicIngressCard extends BaseElement {
         );
         return;
       }
-      const base = localTarget.replace(/\/+$/, "");
+      const base = ingressPath.replace(/\/+$/, "");
       const resolvedUrl = `${base}/`;
       if (this._currentSrc !== resolvedUrl) {
         this._currentSrc = resolvedUrl;
