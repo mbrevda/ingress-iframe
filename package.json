@@ -32,14 +32,14 @@
     "prepare": "lefthook install || true"
   },
   "devDependencies": {
-    "@types/node": "26.1.2",
-    "esbuild": "0.25.0",
-    "lefthook": "2.1.10",
-    "oxfmt": "0.62.0",
-    "oxlint": "1.77.0",
-    "oxlint-tsgolint": "7.0.2001",
-    "playwright": "1.66.0",
-    "typescript": "7.0.2"
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "lefthook": "2.3.3",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": "v26.15.1"
