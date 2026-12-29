@@ -589,7 +589,8 @@ class DynamicIngressCard extends BaseElement {
   }
 
   private _init(hass: HomeAssistant): void {
-    const gen = (this._initGen += 1);
+    this._initGen += 1;
+    const gen = this._initGen;
     if (this._unsubTemplate) {
       this._unsubTemplate();
       this._unsubTemplate = null;
@@ -783,7 +784,8 @@ class DynamicIngressCard extends BaseElement {
     target: string,
     hass: HomeAssistant,
   ): Promise<void> {
-    const seq = (this._resolveSeq += 1);
+    this._resolveSeq += 1;
+    const seq = this._resolveSeq;
 
     if (!target) {
       this._addonSlug = null;

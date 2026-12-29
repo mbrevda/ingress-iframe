@@ -437,7 +437,7 @@ async function startMockSupervisor(
       },
     };
     return {
-      release: () => {
+      release: (): void => {
         releaseGate(undefined);
       },
       started,

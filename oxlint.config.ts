@@ -62,7 +62,7 @@ export default defineConfig({
     "eslint/no-nested-ternary": "off",
     "eslint/no-restricted-imports": [
       "error",
-      {patterns: [{regex: "^\\.\\.?/"}]},
+      {patterns: [{regex: String.raw`^\.\.?/`}]},
     ],
     "eslint/no-ternary": "off",
     "eslint/no-undefined": "off",
