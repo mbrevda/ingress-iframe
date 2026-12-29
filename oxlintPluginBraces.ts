@@ -46,20 +46,6 @@ type Context = {
 
 type Visitor = Record<string, (node: Node) => void>;
 
-/** Loop forms whose body follows the same rule as a lone `if`. */
-const LOOPS = [
-  "ForStatement",
-  "ForInStatement",
-  "ForOfStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-];
-
-// Matches oxfmt's printWidth. Collapsing a body past this would be re-wrapped
-// by the formatter, leaving an unbraced multi-line statement that this plugin
-// would then re-brace — an endless --fix loop. So we only unwrap what fits.
-const MAX_LINE = 80;
-
 function isSingleLine(node: Node): boolean {
   return node.loc.start.line === node.loc.end.line;
 }
@@ -86,113 +72,124 @@ function wrap(node: Node) {
   ];
 }
 
-const plugin = {
-  meta: {name: "braces", version: "1.0.0"},
-  rules: {
-    // Every branch of an if/else chain is braced, whatever its length. This is
-    // the rule `curly` cannot express, and the one that stops a second
-    // statement being added under an unbraced branch.
-    "chain-requires-braces": {
-      create(context: Context): Visitor {
-        function requireBlock(body: Node, what: string): void {
-          // An `else if` is the chain continuing; it is checked in its own turn.
-          if (body.type === "BlockStatement" || body.type === "IfStatement") {
-            return;
-          }
-          context.report({
-            fix: wrap(body),
-            message: `${what} of an if/else chain must be wrapped in braces.`,
-            node: body,
-          });
-        }
-
-        return {
-          IfStatement(node: Node): void {
-            if (!inChain(node)) return;
-            if (node.consequent) requireBlock(node.consequent, "Branch");
-            if (node.alternate) requireBlock(node.alternate, "`else` body");
-          },
-        };
-      },
-      meta: {
-        docs: {
-          description: "Require braces on every branch of an if/else chain.",
-        },
-        fixable: "code",
-        type: "suggestion",
-      },
-    },
-
-    // Outside a chain: braces exactly when the body needs them. Mirrors
-    // `curly`'s "multi-or-nest", but skips chain branches so the two rules
-    // cannot disagree about the same code.
-    "multi-or-nest": {
-      create(context: Context): Visitor {
-        // Either the whole statement fits on one line unbraced, or it is
-        // braced. Note this is stricter than `curly`'s "multi-or-nest", which
-        // asks only whether the *body* is one line — so it happily allows
-        //     if (a)
-        //       return 10;
-        // which is the shape this is meant to prevent.
-        function checkBody(stmt: Node, body: Node, keyword: string): void {
-          const onKeywordLine = body.loc.start.line === stmt.loc.start.line;
-          const sole = soleStatement(body);
-          if (sole) {
-            if (!isSingleLine(sole)) return;
-            // Everything before the body — `if (x) `, `for (…) ` — must itself
-            // be one line, or there is nothing to collapse onto.
-            const head = context.sourceCode
-              .getText(stmt)
-              .slice(0, body.start - stmt.start);
-            if (head.includes("\n")) return;
-            const width =
-              stmt.loc.start.column +
-              head.length +
-              context.sourceCode.getText(sole).length;
-            if (width > MAX_LINE) return;
+/** Loop forms whose body follows the same rule as a lone `if`. */
+const LOOPS = [
+    "ForStatement",
+    "ForInStatement",
+    "ForOfStatement",
+    "WhileStatement",
+    "DoWhileStatement",
+  ],
+  // Matches oxfmt's printWidth. Collapsing a body past this would be re-wrapped
+  // by the formatter, leaving an unbraced multi-line statement that this plugin
+  // would then re-brace — an endless --fix loop. So we only unwrap what fits.
+  MAX_LINE = 80,
+  plugin = {
+    meta: {name: "braces", version: "1.0.0"},
+    rules: {
+      // Every branch of an if/else chain is braced, whatever its length. This is
+      // the rule `curly` cannot express, and the one that stops a second
+      // statement being added under an unbraced branch.
+      "chain-requires-braces": {
+        create(context: Context): Visitor {
+          function requireBlock(body: Node, what: string): void {
+            // An `else if` is the chain continuing; it is checked in its own turn.
+            if (body.type === "BlockStatement" || body.type === "IfStatement") {
+              return;
+            }
             context.report({
-              fix: (fixer) => [
-                fixer.replaceText(body, context.sourceCode.getText(sole)),
-              ],
-              message: `Unnecessary braces after '${keyword}'.`,
+              fix: wrap(body),
+              message: `${what} of an if/else chain must be wrapped in braces.`,
               node: body,
             });
-            return;
           }
-          if (body.type === "BlockStatement") return;
-          if (onKeywordLine && isSingleLine(body)) return;
-          context.report({
-            fix: wrap(body),
-            message: `Expected braces after '${keyword}'.`,
-            node: body,
-          });
-        }
 
-        const visitor: Visitor = {
-          IfStatement(node: Node): void {
-            // Chains belong to the other rule.
-            if (inChain(node)) return;
-            if (node.consequent) checkBody(node, node.consequent, "if");
-          },
-        };
-        for (const loop of LOOPS) {
-          visitor[loop] = (node: Node): void => {
-            const {body} = node;
-            if (body && !Array.isArray(body)) checkBody(node, body, "loop");
+          return {
+            IfStatement(node: Node): void {
+              if (!inChain(node)) return;
+              if (node.consequent) requireBlock(node.consequent, "Branch");
+              if (node.alternate) requireBlock(node.alternate, "`else` body");
+            },
           };
-        }
-        return visitor;
-      },
-      meta: {
-        docs: {
-          description:
-            "Braces only when a body spans lines or holds several statements.",
         },
-        fixable: "code",
-        type: "suggestion",
+        meta: {
+          docs: {
+            description: "Require braces on every branch of an if/else chain.",
+          },
+          fixable: "code",
+          type: "suggestion",
+        },
+      },
+
+      // Outside a chain: braces exactly when the body needs them. Mirrors
+      // `curly`'s "multi-or-nest", but skips chain branches so the two rules
+      // cannot disagree about the same code.
+      "multi-or-nest": {
+        create(context: Context): Visitor {
+          // Either the whole statement fits on one line unbraced, or it is
+          // braced. Note this is stricter than `curly`'s "multi-or-nest", which
+          // asks only whether the *body* is one line — so it happily allows
+          //     if (a)
+          //       return 10;
+          // which is the shape this is meant to prevent.
+          function checkBody(stmt: Node, body: Node, keyword: string): void {
+            const onKeywordLine = body.loc.start.line === stmt.loc.start.line,
+              sole = soleStatement(body);
+            if (sole) {
+              if (!isSingleLine(sole)) return;
+              // Everything before the body — `if (x) `, `for (…) ` — must itself
+              // be one line, or there is nothing to collapse onto.
+              const head = context.sourceCode
+                  .getText(stmt)
+                  .slice(0, body.start - stmt.start),
+                width =
+                  stmt.loc.start.column +
+                  head.length +
+                  context.sourceCode.getText(sole).length;
+              if (head.includes("\n") || width > MAX_LINE) return;
+              context.report({
+                fix: (fixer) => [
+                  fixer.replaceText(body, context.sourceCode.getText(sole)),
+                ],
+                message: `Unnecessary braces after '${keyword}'.`,
+                node: body,
+              });
+              return;
+            }
+            if (body.type === "BlockStatement") return;
+            if (onKeywordLine && isSingleLine(body)) return;
+            context.report({
+              fix: wrap(body),
+              message: `Expected braces after '${keyword}'.`,
+              node: body,
+            });
+          }
+
+          const visitor: Visitor = {
+            IfStatement(node: Node): void {
+              // Chains belong to the other rule.
+              if (inChain(node)) return;
+              if (node.consequent) checkBody(node, node.consequent, "if");
+            },
+          };
+          for (const loop of LOOPS) {
+            visitor[loop] = (node: Node): void => {
+              const {body} = node;
+              if (body && !Array.isArray(body)) checkBody(node, body, "loop");
+            };
+          }
+          return visitor;
+        },
+        meta: {
+          docs: {
+            description:
+              "Braces only when a body spans lines or holds several statements.",
+          },
+          fixable: "code",
+          type: "suggestion",
+        },
       },
     },
-  },
-};
+  };
 
 export default plugin;

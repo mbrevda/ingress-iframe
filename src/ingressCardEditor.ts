@@ -1,27 +1,31 @@
 import type {HomeAssistant, IngressCardConfig} from "#src/ingressCard.ts";
 
 const SCHEMA = [
-  {
-    name: "url",
-    required: true,
-    selector: {text: {multiline: false, type: "text"}},
-  },
-  {name: "title", selector: {text: {}}},
-  {name: "aspect_ratio", selector: {text: {}}},
-  {name: "height", selector: {text: {}}},
-  {name: "hide_background", selector: {boolean: {}}},
-  {
-    name: "",
-    schema: [
-      {name: "allow", selector: {text: {}}},
-      {name: "sandbox", selector: {text: {}}},
-      {name: "allow_open_top_navigation", selector: {boolean: {}}},
-      {name: "disable_sandbox", selector: {boolean: {}}},
-    ],
-    title: "Advanced Permissions & Sandbox",
-    type: "expandable",
-  },
-] as const;
+    {
+      name: "url",
+      required: true,
+      selector: {text: {multiline: false, type: "text"}},
+    },
+    {name: "title", selector: {text: {}}},
+    {name: "aspect_ratio", selector: {text: {}}},
+    {name: "height", selector: {text: {}}},
+    {name: "hide_background", selector: {boolean: {}}},
+    {
+      name: "",
+      schema: [
+        {name: "allow", selector: {text: {}}},
+        {name: "sandbox", selector: {text: {}}},
+        {name: "allow_open_top_navigation", selector: {boolean: {}}},
+        {name: "disable_sandbox", selector: {boolean: {}}},
+      ],
+      title: "Advanced Permissions & Sandbox",
+      type: "expandable",
+    },
+  ] as const,
+  BaseElement =
+    typeof HTMLElement !== "undefined"
+      ? HTMLElement
+      : (class {} as unknown as typeof HTMLElement);
 
 function computeLabel(schema: {name: string}): string {
   switch (schema.name) {
@@ -71,6 +75,12 @@ function computeHelper(schema: {name: string}): string {
   }
 }
 
+function dropEmptyValues(config: IngressCardConfig): IngressCardConfig {
+  return Object.fromEntries(
+    Object.entries(config).filter(([, val]) => val !== "" && val !== undefined),
+  ) as IngressCardConfig;
+}
+
 type HaFormElement = HTMLElement & {
   hass?: HomeAssistant;
   data?: Record<string, unknown>;
@@ -78,11 +88,6 @@ type HaFormElement = HTMLElement & {
   computeLabel?: (schema: {name: string}) => string;
   computeHelper?: (schema: {name: string}) => string;
 };
-
-const BaseElement =
-  typeof HTMLElement !== "undefined"
-    ? HTMLElement
-    : (class {} as unknown as typeof HTMLElement);
 
 class IngressCardEditor extends BaseElement {
   private _config?: IngressCardConfig;
@@ -145,22 +150,15 @@ class IngressCardEditor extends BaseElement {
     form.computeHelper = computeHelper;
 
     form.addEventListener("value-changed", (ev: Event) => {
-      const customEv = ev as CustomEvent<{value: Record<string, unknown>}>;
-      const detailValue = customEv.detail?.value;
+      const customEv = ev as CustomEvent<{value: Record<string, unknown>}>,
+        detailValue = customEv.detail?.value;
       if (!detailValue || !this._config) return;
 
-      const updatedConfig: IngressCardConfig = {
+      this._config = dropEmptyValues({
         ...this._config,
         ...detailValue,
         type: this._config.type ?? "custom:ingress-card",
-      };
-
-      const cleanConfig: Record<string, unknown> = {};
-      for (const [key, val] of Object.entries(updatedConfig)) {
-        if (val !== "" && val !== undefined) cleanConfig[key] = val;
-      }
-
-      this._config = cleanConfig as IngressCardConfig;
+      });
       this.dispatchEvent(
         new CustomEvent("config-changed", {
           bubbles: true,

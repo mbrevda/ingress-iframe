@@ -18,14 +18,13 @@ function cleanTarget(value: unknown): string {
 }
 
 function parseAspectRatio(value?: string | null): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
+  const trimmed = (value || "").trim(),
+    ratioMatch = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
   if (!trimmed) return null;
 
-  const ratioMatch = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
   if (ratioMatch) {
-    const width = Number.parseFloat(ratioMatch[1]);
-    const height = Number.parseFloat(ratioMatch[2]);
+    const width = Number.parseFloat(ratioMatch[1]),
+      height = Number.parseFloat(ratioMatch[2]);
     if (width > 0 && height > 0) {
       const pct = (height / width) * 100;
       return `${pct.toFixed(2).replace(/\.?0+$/, "")}%`;
@@ -45,8 +44,8 @@ const FRAME_URL_BASE = "http://localhost/";
 function isSafeFrameUrl(value: string): boolean {
   try {
     const base =
-      typeof location === "undefined" ? FRAME_URL_BASE : location.href;
-    const {protocol} = new URL(value, base);
+        typeof location === "undefined" ? FRAME_URL_BASE : location.href,
+      {protocol} = new URL(value, base);
     return protocol === "http:" || protocol === "https:";
   } catch {
     return false;
@@ -62,9 +61,9 @@ function isSafeFrameUrl(value: string): boolean {
 function resolveIngressPath(value: string): string | null {
   try {
     const page = new URL(
-      typeof location === "undefined" ? FRAME_URL_BASE : location.href,
-    );
-    const {hash, host, pathname, search} = new URL(value, page);
+        typeof location === "undefined" ? FRAME_URL_BASE : location.href,
+      ),
+      {hash, host, pathname, search} = new URL(value, page);
     if (host !== page.host || !pathname.startsWith("/api/hassio_ingress/")) {
       return null;
     }
@@ -137,14 +136,14 @@ function findPanelAddon(
 ): string | null {
   if (!panels) return null;
 
-  const directSlug = getPanelSlug(panels[firstPart], firstPart);
+  const directSlug = getPanelSlug(panels[firstPart], firstPart),
+    query = firstPart.toLowerCase();
   if (directSlug) return directSlug;
 
-  const query = firstPart.toLowerCase();
   for (const [key, panel] of Object.entries(panels)) {
-    const keyMatch = key.toLowerCase() === query;
-    const urlMatch = panel?.url_path?.toLowerCase() === query;
-    const titleMatch = panel?.title?.toLowerCase() === query;
+    const keyMatch = key.toLowerCase() === query,
+      urlMatch = panel?.url_path?.toLowerCase() === query,
+      titleMatch = panel?.title?.toLowerCase() === query;
 
     if (keyMatch || urlMatch || titleMatch) {
       const slug = getPanelSlug(panel, key);
@@ -153,6 +152,26 @@ function findPanelAddon(
   }
 
   return null;
+}
+
+/**
+ * Splits a local target into its first path segment and everything after it,
+ * including a query string or fragment that directly follows the segment.
+ */
+function splitTarget(localTarget: string): {
+  firstPart: string;
+  subpath: string;
+} {
+  const [rawFirstPart, ...rest] = localTarget.replace(/^\/+/, "").split("/"),
+    queryOrHashIndex = rawFirstPart.search(/[?#]/),
+    firstPart =
+      queryOrHashIndex === -1
+        ? rawFirstPart
+        : rawFirstPart.slice(0, queryOrHashIndex),
+    firstSuffix =
+      queryOrHashIndex === -1 ? "" : rawFirstPart.slice(queryOrHashIndex),
+    restPath = rest.length > 0 ? `/${rest.join("/")}` : "";
+  return {firstPart, subpath: `${firstSuffix}${restPath}`};
 }
 
 /**
@@ -168,30 +187,19 @@ function extractAddonSlug(
   target: string,
   panels?: Record<string, HassPanelInfo>,
 ): {addonSlug: string; subpath: string} | null {
-  const localTarget = stripOrigin(target);
+  const localTarget = stripOrigin(target),
+    {firstPart, subpath} = splitTarget(localTarget),
+    panelAddon = findPanelAddon(firstPart, panels);
 
-  if (/^https?:\/\//i.test(localTarget) || localTarget.startsWith("//")) {
+  if (
+    !firstPart ||
+    /^https?:\/\//i.test(localTarget) ||
+    localTarget.startsWith("//") ||
+    localTarget.startsWith("/api/hassio_ingress/")
+  ) {
     return null;
   }
 
-  if (localTarget.startsWith("/api/hassio_ingress/")) return null;
-
-  const normalized = localTarget.replace(/^\/+/, "");
-  const [rawFirstPart, ...rest] = normalized.split("/");
-  if (!rawFirstPart) return null;
-
-  const queryOrHashIndex = rawFirstPart.search(/[?#]/);
-  const firstPart =
-    queryOrHashIndex === -1
-      ? rawFirstPart
-      : rawFirstPart.slice(0, queryOrHashIndex);
-  if (!firstPart) return null;
-
-  const firstSuffix =
-    queryOrHashIndex === -1 ? "" : rawFirstPart.slice(queryOrHashIndex);
-  const restPath = rest.length > 0 ? `/${rest.join("/")}` : "";
-  const subpath = `${firstSuffix}${restPath}`;
-  const panelAddon = findPanelAddon(firstPart, panels);
   if (panelAddon) return {addonSlug: panelAddon, subpath};
 
   if (/^[a-zA-Z0-9]+_[a-zA-Z0-9_-]+$/.test(firstPart)) {
