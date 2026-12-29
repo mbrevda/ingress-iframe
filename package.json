@@ -42,7 +42,7 @@
     "typescript": "7.0.2"
   },
   "engines": {
-    "node": ">=26.0.0"
+    "node": "v26.15.1"
   },
   "allowScripts": {
     "esbuild@0.25.0": true,
