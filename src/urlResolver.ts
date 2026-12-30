@@ -1,40 +1,40 @@
 type HassPanelInfo = {
-  component_name?: string;
-  config?: {addon?: string; url?: string; [key: string]: unknown};
-  icon?: string | null;
-  title?: string | null;
-  url_path?: string;
-  [key: string]: unknown;
-};
+  component_name?: string
+  config?: {addon?: string; url?: string; [key: string]: unknown}
+  icon?: string | null
+  title?: string | null
+  url_path?: string
+  [key: string]: unknown
+}
 
 function isTemplate(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  return value.includes("{{") || value.includes("{%");
+  if (typeof value !== 'string') return false
+  return value.includes('{{') || value.includes('{%')
 }
 
 function cleanTarget(value: unknown): string {
-  if (typeof value !== "string") return "";
-  return value.trim();
+  if (typeof value !== 'string') return ''
+  return value.trim()
 }
 
 function parseAspectRatio(value?: string | null): string | null {
-  const trimmed = (value || "").trim(),
-    ratioMatch = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
-  if (!trimmed) return null;
+  const trimmed = (value || '').trim(),
+    ratioMatch = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(trimmed)
+  if (!trimmed) return null
 
   if (ratioMatch) {
     const width = Number.parseFloat(ratioMatch[1]),
-      height = Number.parseFloat(ratioMatch[2]);
+      height = Number.parseFloat(ratioMatch[2])
     if (width > 0 && height > 0) {
-      const pct = (height / width) * 100;
-      return `${pct.toFixed(2).replace(/\.?0+$/, "")}%`;
+      const pct = (height / width) * 100
+      return `${pct.toFixed(2).replace(/\.?0+$/, '')}%`
     }
   }
 
-  return trimmed;
+  return trimmed
 }
 
-const FRAME_URL_BASE = "http://localhost/";
+const FRAME_URL_BASE = 'http://localhost/'
 
 /**
  * Reports whether a URL may be loaded in the card's iframe. Only http and
@@ -44,11 +44,11 @@ const FRAME_URL_BASE = "http://localhost/";
 function isSafeFrameUrl(value: string): boolean {
   try {
     const base =
-        typeof location === "undefined" ? FRAME_URL_BASE : location.href,
-      {protocol} = new URL(value, base);
-    return protocol === "http:" || protocol === "https:";
+        typeof location === 'undefined' ? FRAME_URL_BASE : location.href,
+      {protocol} = new URL(value, base)
+    return protocol === 'http:' || protocol === 'https:'
   } catch {
-    return false;
+    return false
   }
 }
 
@@ -61,15 +61,15 @@ function isSafeFrameUrl(value: string): boolean {
 function resolveIngressPath(value: string): string | null {
   try {
     const page = new URL(
-        typeof location === "undefined" ? FRAME_URL_BASE : location.href,
+        typeof location === 'undefined' ? FRAME_URL_BASE : location.href,
       ),
-      {hash, host, pathname, search} = new URL(value, page);
-    if (host !== page.host || !pathname.startsWith("/api/hassio_ingress/")) {
-      return null;
+      {hash, host, pathname, search} = new URL(value, page)
+    if (host !== page.host || !pathname.startsWith('/api/hassio_ingress/')) {
+      return null
     }
-    return `${pathname}${search}${hash}`;
+    return `${pathname}${search}${hash}`
   } catch {
-    return null;
+    return null
   }
 }
 
@@ -79,17 +79,17 @@ function resolveIngressPath(value: string): string | null {
  */
 function isMixedContentUrl(
   value: string,
-  pageHref: string | undefined = typeof location === "undefined"
+  pageHref: string | undefined = typeof location === 'undefined'
     ? undefined
     : location.href,
 ): boolean {
-  if (!pageHref) return false;
+  if (!pageHref) return false
   try {
-    const page = new URL(pageHref);
-    if (page.protocol !== "https:") return false;
-    return new URL(value, page).protocol === "http:";
+    const page = new URL(pageHref)
+    if (page.protocol !== 'https:') return false
+    return new URL(value, page).protocol === 'http:'
   } catch {
-    return false;
+    return false
   }
 }
 
@@ -99,59 +99,59 @@ function isMixedContentUrl(
  * rule, or the surrounding style element.
  */
 function safeCssValue(value: string, fallback: string): string {
-  return /^[^;{}<>"'\\]*$/.test(value) ? value : fallback;
+  return /^[^;{}<>"'\\]*$/.test(value) ? value : fallback
 }
 
 function stripOrigin(target: string): string {
-  if (typeof location !== "undefined" && target.startsWith(location.origin)) {
-    return target.slice(location.origin.length);
+  if (typeof location !== 'undefined' && target.startsWith(location.origin)) {
+    return target.slice(location.origin.length)
   }
   try {
     if (/^https?:\/\//i.test(target)) {
-      const parsed = new URL(target);
-      if (typeof location !== "undefined" && parsed.host === location.host) {
-        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      const parsed = new URL(target)
+      if (typeof location !== 'undefined' && parsed.host === location.host) {
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`
       }
     }
   } catch {
     // Ignore URL parse error
   }
-  return target;
+  return target
 }
 
 function getPanelSlug(
   panel: HassPanelInfo | undefined,
   fallback: string,
 ): string | null {
-  if (!panel) return null;
-  const addon = panel.config?.addon;
-  if (typeof addon === "string" && addon.length > 0) return addon;
-  if (panel.component_name === "hassio") return panel.url_path ?? fallback;
-  return null;
+  if (!panel) return null
+  const addon = panel.config?.addon
+  if (typeof addon === 'string' && addon.length > 0) return addon
+  if (panel.component_name === 'hassio') return panel.url_path ?? fallback
+  return null
 }
 
 function findPanelAddon(
   firstPart: string,
   panels?: Record<string, HassPanelInfo>,
 ): string | null {
-  if (!panels) return null;
+  if (!panels) return null
 
   const directSlug = getPanelSlug(panels[firstPart], firstPart),
-    query = firstPart.toLowerCase();
-  if (directSlug) return directSlug;
+    query = firstPart.toLowerCase()
+  if (directSlug) return directSlug
 
   for (const [key, panel] of Object.entries(panels)) {
     const keyMatch = key.toLowerCase() === query,
       urlMatch = panel?.url_path?.toLowerCase() === query,
-      titleMatch = panel?.title?.toLowerCase() === query;
+      titleMatch = panel?.title?.toLowerCase() === query
 
     if (keyMatch || urlMatch || titleMatch) {
-      const slug = getPanelSlug(panel, key);
-      if (slug) return slug;
+      const slug = getPanelSlug(panel, key)
+      if (slug) return slug
     }
   }
 
-  return null;
+  return null
 }
 
 /**
@@ -159,19 +159,19 @@ function findPanelAddon(
  * including a query string or fragment that directly follows the segment.
  */
 function splitTarget(localTarget: string): {
-  firstPart: string;
-  subpath: string;
+  firstPart: string
+  subpath: string
 } {
-  const [rawFirstPart, ...rest] = localTarget.replace(/^\/+/, "").split("/"),
+  const [rawFirstPart, ...rest] = localTarget.replace(/^\/+/, '').split('/'),
     queryOrHashIndex = rawFirstPart.search(/[?#]/),
     firstPart =
       queryOrHashIndex === -1
         ? rawFirstPart
         : rawFirstPart.slice(0, queryOrHashIndex),
     firstSuffix =
-      queryOrHashIndex === -1 ? "" : rawFirstPart.slice(queryOrHashIndex),
-    restPath = rest.length > 0 ? `/${rest.join("/")}` : "";
-  return {firstPart, subpath: `${firstSuffix}${restPath}`};
+      queryOrHashIndex === -1 ? '' : rawFirstPart.slice(queryOrHashIndex),
+    restPath = rest.length > 0 ? `/${rest.join('/')}` : ''
+  return {firstPart, subpath: `${firstSuffix}${restPath}`}
 }
 
 /**
@@ -189,24 +189,24 @@ function extractAddonSlug(
 ): {addonSlug: string; subpath: string} | null {
   const localTarget = stripOrigin(target),
     {firstPart, subpath} = splitTarget(localTarget),
-    panelAddon = findPanelAddon(firstPart, panels);
+    panelAddon = findPanelAddon(firstPart, panels)
 
   if (
     !firstPart ||
     /^https?:\/\//i.test(localTarget) ||
-    localTarget.startsWith("//") ||
-    localTarget.startsWith("/api/hassio_ingress/")
+    localTarget.startsWith('//') ||
+    localTarget.startsWith('/api/hassio_ingress/')
   ) {
-    return null;
+    return null
   }
 
-  if (panelAddon) return {addonSlug: panelAddon, subpath};
+  if (panelAddon) return {addonSlug: panelAddon, subpath}
 
   if (/^[a-zA-Z0-9]+_[a-zA-Z0-9_-]+$/.test(firstPart)) {
-    return {addonSlug: firstPart, subpath};
+    return {addonSlug: firstPart, subpath}
   }
 
-  return null;
+  return null
 }
 
 export {
@@ -221,5 +221,5 @@ export {
   resolveIngressPath,
   safeCssValue,
   stripOrigin,
-};
-export type {HassPanelInfo};
+}
+export type {HassPanelInfo}
