@@ -81,21 +81,22 @@ type HomeAssistant = {
   }) => Promise<T>;
 };
 
-const KEEP_ALIVE_INTERVAL_MS = 60 * 1000;
-const DEFAULT_ALLOW =
-  "fullscreen; autoplay; clipboard-write; microphone; camera";
-const DEFAULT_SANDBOX =
-  "allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads";
-
-const activeIngressCards = new Set<DynamicIngressCard>();
-const connectionKeys = new WeakMap<object, symbol>();
-let sharedKeepAliveInterval: ReturnType<typeof setInterval> | null = null;
-let sharedKeepAliveInFlight = false;
+const KEEP_ALIVE_INTERVAL_MS = 60 * 1000,
+  DEFAULT_ALLOW = "fullscreen; autoplay; clipboard-write; microphone; camera",
+  DEFAULT_SANDBOX =
+    "allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads",
+  activeIngressCards = new Set<DynamicIngressCard>(),
+  connectionKeys = new WeakMap<object, symbol>(),
+  SESSION_STORAGE_KEY = "ingress_session",
+  BaseElement =
+    typeof HTMLElement !== "undefined"
+      ? HTMLElement
+      : (class {} as unknown as typeof HTMLElement);
+let sharedKeepAliveInterval: ReturnType<typeof setInterval> | null = null,
+  sharedKeepAliveInFlight = false;
 
 function getConnectionKey(connection: object): symbol {
-  const existing = connectionKeys.get(connection);
-  if (existing) return existing;
-  const key = Symbol("ha-connection");
+  const key = connectionKeys.get(connection) ?? Symbol("ha-connection");
   connectionKeys.set(connection, key);
   return key;
 }
@@ -110,9 +111,9 @@ async function runSharedKeepAlive(): Promise<void> {
     {card: DynamicIngressCard; connectionKey: symbol | null}
   >();
   for (const card of activeIngressCards) {
-    const context = card.getKeepAliveContext();
+    const context = card.getKeepAliveContext(),
+      existing = context && targets.get(context.key);
     if (!context) continue;
-    const existing = targets.get(context.key);
     if (!existing || (!existing.card.hasAddonSlug() && card.hasAddonSlug())) {
       targets.set(context.key, {card, connectionKey: context.connectionKey});
     }
@@ -179,11 +180,6 @@ function joinIngressUrl(ingressUrl: string, subpath: string): string {
   return `${baseIngress}${subpath}`;
 }
 
-const BaseElement =
-  typeof HTMLElement !== "undefined"
-    ? HTMLElement
-    : (class {} as unknown as typeof HTMLElement);
-
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (
@@ -245,15 +241,13 @@ function clearIngressCookie(): void {
   );
 }
 
-const SESSION_STORAGE_KEY = "ingress_session";
-
 function getStoredSession(ownerId: string | null): string | null {
   if (!ownerId) return null;
   try {
     if (typeof sessionStorage === "undefined") return null;
-    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY),
+      parsed: unknown = JSON.parse(raw ?? "null");
     if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
     if (
       typeof parsed === "object" &&
       parsed !== null &&
@@ -290,38 +284,32 @@ function storeSession(session: string, ownerId: string | null): void {
   }
 }
 
+function numberOr<T>(value: unknown, fallback: T): number | T {
+  return typeof value === "number" ? value : fallback;
+}
+
 function resolveGridOptions(config?: IngressCardConfig): {
   grid_columns?: number;
   grid_rows: number | "auto";
   grid_min_columns: number;
   grid_min_rows: number;
 } {
-  const isAspect = Boolean(config?.aspect_ratio);
-  const opts = config?.grid_options || config?.layout_options;
+  const isAspect = Boolean(config?.aspect_ratio),
+    defaultRows = isAspect ? "auto" : 8,
+    opts = config?.grid_options || config?.layout_options,
+    rawCols = opts?.grid_columns ?? opts?.columns,
+    rawRows = opts?.grid_rows ?? opts?.rows,
+    rawMinCols = opts?.grid_min_columns ?? opts?.min_columns,
+    rawMinRows = opts?.grid_min_rows ?? opts?.min_rows;
   if (!opts) {
-    return {
-      grid_min_columns: 1,
-      grid_min_rows: 2,
-      grid_rows: isAspect ? "auto" : 8,
-    };
+    return {grid_min_columns: 1, grid_min_rows: 2, grid_rows: defaultRows};
   }
 
-  const rawCols = opts.grid_columns ?? opts.columns;
-  const rawRows = opts.grid_rows ?? opts.rows;
-  const cols = typeof rawCols === "number" ? rawCols : undefined;
-  let rows: number | "auto" = isAspect ? "auto" : 8;
-  if (rawRows !== undefined) rows = rawRows;
-
-  const rawMinCols = opts.grid_min_columns ?? opts.min_columns;
-  const rawMinRows = opts.grid_min_rows ?? opts.min_rows;
-  const minCols = typeof rawMinCols === "number" ? rawMinCols : 1;
-  const minRows = typeof rawMinRows === "number" ? rawMinRows : 2;
-
   return {
-    grid_columns: cols,
-    grid_min_columns: minCols,
-    grid_min_rows: minRows,
-    grid_rows: rows,
+    grid_columns: numberOr(rawCols, undefined),
+    grid_min_columns: numberOr(rawMinCols, 1),
+    grid_min_rows: numberOr(rawMinRows, 2),
+    grid_rows: rawRows === undefined ? defaultRows : rawRows,
   };
 }
 
@@ -359,17 +347,17 @@ async function getAddonInfo(
     });
   } catch {
     const list = await hass.callWS<{addons?: AddonInfo[]}>({
-      endpoint: "/addons",
-      method: "get",
-      type: "supervisor/api",
-    });
-    const found = list?.addons?.find(
-      (a) =>
-        (typeof a.slug === "string" &&
-          a.slug.toLowerCase() === slug.toLowerCase()) ||
-        (typeof a.name === "string" &&
-          a.name.toLowerCase() === slug.toLowerCase()),
-    );
+        endpoint: "/addons",
+        method: "get",
+        type: "supervisor/api",
+      }),
+      found = list?.addons?.find(
+        (a) =>
+          (typeof a.slug === "string" &&
+            a.slug.toLowerCase() === slug.toLowerCase()) ||
+          (typeof a.name === "string" &&
+            a.name.toLowerCase() === slug.toLowerCase()),
+      );
     if (!found?.slug) return null;
     return hass.callWS<AddonInfo>({
       endpoint: `/addons/${found.slug}/info`,
@@ -425,7 +413,8 @@ class DynamicIngressCard extends BaseElement {
 
   public setConfig(config: IngressCardConfig): void {
     if (!config) throw new Error("Invalid configuration for ingress-card");
-    const prev = this._config;
+    const prev = this._config,
+      rawTarget = cleanTarget(config.url ?? config.addon ?? config.panel ?? "");
     this._config = {...config};
     if (
       prev &&
@@ -442,9 +431,6 @@ class DynamicIngressCard extends BaseElement {
       this._currentSrc = null;
       if (this.shadowRoot) this.shadowRoot.innerHTML = "";
     }
-    const rawTarget = cleanTarget(
-      this._config.url ?? this._config.addon ?? this._config.panel ?? "",
-    );
     if (!rawTarget) {
       this._isIngressTarget = false;
       this._stopKeepAlive();
@@ -455,10 +441,10 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public set hass(hass: HomeAssistant) {
-    const prevHass = this._hass;
-    const prevUserId = prevHass?.user?.id ?? null;
-    const nextUserId = hass?.user?.id ?? null;
-    const userChanged = prevUserId !== nextUserId;
+    const prevHass = this._hass,
+      prevUserId = prevHass?.user?.id ?? null,
+      nextUserId = hass?.user?.id ?? null,
+      userChanged = prevUserId !== nextUserId;
     this._hass = hass;
     this._watchConnection();
     if (userChanged) {
@@ -511,8 +497,8 @@ class DynamicIngressCard extends BaseElement {
     connectionKey: symbol;
   } | null {
     if (!this._isIngressTarget || !this._hass) return null;
-    const ownerId = this._hass.user?.id ?? null;
-    const connectionKey = getConnectionKey(this._hass.connection);
+    const ownerId = this._hass.user?.id ?? null,
+      connectionKey = getConnectionKey(this._hass.connection);
     return {
       connectionKey,
       key: ownerId ? `user:${ownerId}` : this._keepAliveFallbackKey,
@@ -525,9 +511,9 @@ class DynamicIngressCard extends BaseElement {
 
   public async keepAliveTick(): Promise<boolean> {
     const previousSession = this._hass
-      ? this._getCachedSession(this._hass)
-      : null;
-    const nextSession = await this._refreshIngressSession();
+        ? this._getCachedSession(this._hass)
+        : null,
+      nextSession = await this._refreshIngressSession();
     return Boolean(
       previousSession && nextSession && nextSession !== previousSession,
     );
@@ -567,9 +553,9 @@ class DynamicIngressCard extends BaseElement {
 
   private async _handleReconnect(): Promise<void> {
     if (!this._isIngressTarget || !this._hass || !this._currentSrc) return;
-    const hassRef = this._hass;
-    const ownerId = hassRef.user?.id ?? null;
-    const session = await this._refreshIngressSession();
+    const hassRef = this._hass,
+      ownerId = hassRef.user?.id ?? null,
+      session = await this._refreshIngressSession();
     if (
       !session ||
       !this._isIngressTarget ||
@@ -589,15 +575,15 @@ class DynamicIngressCard extends BaseElement {
   }
 
   private _init(hass: HomeAssistant): void {
-    const gen = (this._initGen += 1);
+    this._initGen += 1;
+    const gen = this._initGen,
+      rawTarget = cleanTarget(
+        this._config?.url ?? this._config?.addon ?? this._config?.panel ?? "",
+      );
     if (this._unsubTemplate) {
       this._unsubTemplate();
       this._unsubTemplate = null;
     }
-
-    const rawTarget = cleanTarget(
-      this._config?.url ?? this._config?.addon ?? this._config?.panel ?? "",
-    );
 
     if (!rawTarget) {
       this._isIngressTarget = false;
@@ -702,8 +688,8 @@ class DynamicIngressCard extends BaseElement {
     slug: string,
     hass: HomeAssistant,
   ): Promise<string | null> {
-    const ownerId = hass.user?.id ?? null;
-    const existingSession = this._getCachedSession(hass);
+    const ownerId = hass.user?.id ?? null,
+      existingSession = this._getCachedSession(hass);
     if (existingSession) {
       try {
         await hass.callWS({
@@ -720,16 +706,19 @@ class DynamicIngressCard extends BaseElement {
     return this._createIngressSession(slug, hass);
   }
 
-  private async _refreshIngressSession(): Promise<string | null> {
-    if (!this._isIngressTarget) return null;
-    const hassRef = this._hass;
-    if (!hassRef) return null;
-    const resolveSeqAtStart = this._resolveSeq;
-    const ownerId = hassRef.user?.id ?? null;
-    const isStaleContext = (): boolean =>
-      !this._isSameAuthContext(hassRef, ownerId);
+  private _refreshIngressSession(): Promise<string | null> {
+    if (!this._isIngressTarget || !this._hass) return Promise.resolve(null);
+    return this._refreshSessionFor(this._hass);
+  }
 
-    const existingSession = this._getCachedSession(hassRef);
+  private async _refreshSessionFor(
+    hassRef: HomeAssistant,
+  ): Promise<string | null> {
+    const resolveSeqAtStart = this._resolveSeq,
+      ownerId = hassRef.user?.id ?? null,
+      isStaleContext = (): boolean =>
+        !this._isSameAuthContext(hassRef, ownerId),
+      existingSession = this._getCachedSession(hassRef);
     if (existingSession) {
       try {
         await hassRef.callWS({
@@ -783,7 +772,12 @@ class DynamicIngressCard extends BaseElement {
     target: string,
     hass: HomeAssistant,
   ): Promise<void> {
-    const seq = (this._resolveSeq += 1);
+    this._resolveSeq += 1;
+    const seq = this._resolveSeq,
+      localTarget = stripOrigin(cleanTarget(target)),
+      // Direct Ingress URL (/api/hassio_ingress/...)
+      ingressPath = resolveIngressPath(localTarget),
+      addonMatch = extractAddonSlug(localTarget, hass.panels);
 
     if (!target) {
       this._addonSlug = null;
@@ -793,16 +787,12 @@ class DynamicIngressCard extends BaseElement {
       return;
     }
 
-    const cleaned = cleanTarget(target);
-    const localTarget = stripOrigin(cleaned);
-
-    // Direct Ingress URL (/api/hassio_ingress/...)
-    const ingressPath = resolveIngressPath(localTarget);
     if (ingressPath) {
       this._addonSlug = null;
       this._isIngressTarget = true;
       this._startKeepAlive();
-      const session = await this._refreshIngressSession();
+      const resolvedUrl = `${ingressPath.replace(/\/+$/, "")}/`,
+        session = await this._refreshIngressSession();
       if (seq !== this._resolveSeq) return;
       if (!session) {
         // Without a session for this user, the iframe would reuse whatever
@@ -812,8 +802,6 @@ class DynamicIngressCard extends BaseElement {
         );
         return;
       }
-      const base = ingressPath.replace(/\/+$/, "");
-      const resolvedUrl = `${base}/`;
       if (this._currentSrc !== resolvedUrl) {
         this._currentSrc = resolvedUrl;
         this._renderIframe(resolvedUrl);
@@ -821,9 +809,8 @@ class DynamicIngressCard extends BaseElement {
       return;
     }
 
-    const addonMatch = extractAddonSlug(localTarget, hass.panels);
-    let resolvedUrl = localTarget;
-    let resolvedSlug: string | null = null;
+    let resolvedUrl = localTarget,
+      resolvedSlug: string | null = null;
 
     if (addonMatch) {
       this._isIngressTarget = true;
@@ -840,9 +827,8 @@ class DynamicIngressCard extends BaseElement {
         }
 
         resolvedSlug = info.slug ?? addonMatch.addonSlug;
-        const session = await this._ensureIngressSession(resolvedSlug, hass);
+        if (!(await this._ensureIngressSession(resolvedSlug, hass))) return;
         if (seq !== this._resolveSeq) return;
-        if (!session) return;
 
         resolvedUrl = joinIngressUrl(info.ingress_url, addonMatch.subpath);
       } catch (err: unknown) {
@@ -886,11 +872,11 @@ class DynamicIngressCard extends BaseElement {
     if (!this.shadowRoot) return;
     this._currentSrc = null;
 
-    const title = escapeHtml(this._config?.title || "Ingress Card");
-    const aspectRatio = parseAspectRatio(this._config?.aspect_ratio);
-    const height = aspectRatio
-      ? "auto"
-      : safeCssValue(this._config?.height ?? "240px", "240px");
+    const title = escapeHtml(this._config?.title || "Ingress Card"),
+      aspectRatio = parseAspectRatio(this._config?.aspect_ratio),
+      height = aspectRatio
+        ? "auto"
+        : safeCssValue(this._config?.height ?? "240px", "240px");
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -1019,31 +1005,29 @@ class DynamicIngressCard extends BaseElement {
   private _renderIframe(src: string): void {
     if (!this.shadowRoot) return;
 
-    const title = this._config?.title;
-    const fillLayout = this._layout === "panel" || this._layout === "grid";
-    const defaultHeight = "calc(100dvh - var(--header-height, 64px))";
-    const rawHeight = this._config?.height;
-    const height =
-      fillLayout && !rawHeight
-        ? "100%"
-        : safeCssValue(rawHeight ?? defaultHeight, defaultHeight);
-    const rawAspect = this._config?.aspect_ratio;
-    const parsedAspect = parseAspectRatio(rawAspect);
-    const aspectRatio = parsedAspect ? safeCssValue(parsedAspect, "") : "";
-    const isAspect = Boolean(aspectRatio);
-    const paddingStyle = isAspect ? `padding-top: ${aspectRatio};` : "";
-    const allow = this._config?.allow ?? DEFAULT_ALLOW;
-    const sandbox = resolveSandboxAttribute(this._config);
-    const cardClass = this._config?.hide_background
-      ? ' class="hide-background"'
-      : "";
-    const iframeTitleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-    const sandboxAttr =
-      sandbox === null ? "" : ` sandbox="${escapeHtml(sandbox)}"`;
-
-    const headerHtml = title
-      ? `<h1 class="card-header">${escapeHtml(title)}</h1>`
-      : "";
+    const title = this._config?.title,
+      fillLayout = this._layout === "panel" || this._layout === "grid",
+      defaultHeight = "calc(100dvh - var(--header-height, 64px))",
+      rawHeight = this._config?.height,
+      height =
+        fillLayout && !rawHeight
+          ? "100%"
+          : safeCssValue(rawHeight ?? defaultHeight, defaultHeight),
+      rawAspect = this._config?.aspect_ratio,
+      parsedAspect = parseAspectRatio(rawAspect),
+      aspectRatio = parsedAspect ? safeCssValue(parsedAspect, "") : "",
+      isAspect = Boolean(aspectRatio),
+      paddingStyle = isAspect ? `padding-top: ${aspectRatio};` : "",
+      allow = this._config?.allow ?? DEFAULT_ALLOW,
+      sandbox = resolveSandboxAttribute(this._config),
+      cardClass = this._config?.hide_background
+        ? ' class="hide-background"'
+        : "",
+      iframeTitleAttr = title ? ` title="${escapeHtml(title)}"` : "",
+      sandboxAttr = sandbox === null ? "" : ` sandbox="${escapeHtml(sandbox)}"`,
+      headerHtml = title
+        ? `<h1 class="card-header">${escapeHtml(title)}</h1>`
+        : "";
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -1129,15 +1113,15 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public getCardSize(): number {
-    const rawAspect = this._config?.aspect_ratio;
-    const aspectRatio = parseAspectRatio(rawAspect);
-    const title = this._config?.title;
+    const rawAspect = this._config?.aspect_ratio,
+      aspectRatio = parseAspectRatio(rawAspect),
+      title = this._config?.title,
+      height = this._config?.height;
     if (aspectRatio) {
-      const match = /^(\d+(?:\.\d+)?)%?$/.exec(aspectRatio.trim());
-      const percent = match ? Number.parseFloat(match[1]) : 50;
+      const match = /^(\d+(?:\.\d+)?)%?$/.exec(aspectRatio.trim()),
+        percent = match ? Number.parseFloat(match[1]) : 50;
       return 1 + Math.ceil(percent / 15) + (title ? 1 : 0);
     }
-    const height = this._config?.height;
     if (height) {
       const pxMatch = /^(\d+)px$/i.exec(height.trim());
       if (pxMatch) {

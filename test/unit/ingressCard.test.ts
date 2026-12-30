@@ -14,12 +14,12 @@ function createTestCard(): {
   refreshSession: () => Promise<string | null>;
   shadow: {innerHTML: string};
 } {
-  const card = new DynamicIngressCard();
-  const shadow = {innerHTML: ""};
+  const card = new DynamicIngressCard(),
+    refresh = Reflect.get(card, "_refreshIngressSession") as () => Promise<
+      string | null
+    >,
+    shadow = {innerHTML: ""};
   Object.defineProperty(card, "shadowRoot", {value: shadow, writable: true});
-  const refresh = Reflect.get(card, "_refreshIngressSession") as () => Promise<
-    string | null
-  >;
   return {card, refreshSession: () => refresh.call(card), shadow};
 }
 
@@ -143,8 +143,8 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("uses dedicated supervisor/ingress commands without calling supervisor/api", async () => {
-    const calls: Record<string, unknown>[] = [];
-    const {card, refreshSession, shadow} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, refreshSession, shadow} = createTestCard();
 
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = createMockHass((params) => {
@@ -180,9 +180,9 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("re-creates session when validate_session fails", async () => {
-    const calls: Record<string, unknown>[] = [];
     let sessionCount = 0;
-    const {card, refreshSession} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, refreshSession} = createTestCard();
 
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = createMockHass((params) => {
@@ -204,8 +204,7 @@ void describe("DynamicIngressCard", () => {
     });
     await delay(0);
 
-    const refreshed = await refreshSession();
-    assert.equal(refreshed, "tok-2");
+    assert.equal(await refreshSession(), "tok-2");
     assert.deepEqual(calls.slice(2), [
       {session: "tok-1", type: "supervisor/ingress/validate_session"},
       {slug: "5c53de3b_esphome", type: "supervisor/ingress/session"},
@@ -214,8 +213,8 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("does not fall back to supervisor/api on unauthorized errors", async () => {
-    const calls: Record<string, unknown>[] = [];
-    const {card, shadow} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, shadow} = createTestCard();
 
     card.setConfig({type: "custom:ingress-card", url: "/a0d7b954_admin_only"});
     card.hass = createMockHass((params) => {
@@ -233,8 +232,8 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("falls back to supervisor/api only on unknown_command", async () => {
-    const calls: Record<string, unknown>[] = [];
-    const {card, shadow} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, shadow} = createTestCard();
 
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = createMockHass((params) => {
@@ -282,8 +281,8 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("handles direct ingress URLs and recovers after transient errors", async () => {
-    const calls: Record<string, unknown>[] = [];
-    const {card, shadow} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, shadow} = createTestCard();
 
     card.setConfig({
       type: "custom:ingress-card",
@@ -336,42 +335,42 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("does not reuse cached session across different Home Assistant users", async () => {
-    const callsUserA: Record<string, unknown>[] = [];
-    const cardA = createTestCard();
+    const callsUserA: Record<string, unknown>[] = [],
+      callsUserB: Record<string, unknown>[] = [],
+      cardA = createTestCard(),
+      cardB = createTestCard(),
+      hassA = createMockHass((params) => {
+        callsUserA.push(params);
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({
+            ingress_url: "/api/hassio_ingress/abc/",
+            slug: "5c53de3b_esphome",
+          });
+        }
+        return Promise.resolve({session: "session-user-a"});
+      }),
+      hassB = createMockHass((params) => {
+        callsUserB.push(params);
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({
+            ingress_url: "/api/hassio_ingress/abc/",
+            slug: "5c53de3b_esphome",
+          });
+        }
+        return Promise.resolve({session: "session-user-b"});
+      });
     cardA.card.setConfig({
       type: "custom:ingress-card",
       url: "/5c53de3b_esphome",
-    });
-    const hassA = createMockHass((params) => {
-      callsUserA.push(params);
-      if (params.type === "supervisor/ingress/info") {
-        return Promise.resolve({
-          ingress_url: "/api/hassio_ingress/abc/",
-          slug: "5c53de3b_esphome",
-        });
-      }
-      return Promise.resolve({session: "session-user-a"});
     });
     hassA.user = {id: "user-a"};
     cardA.card.hass = hassA;
     await delay(0);
     cardA.card.disconnectedCallback();
 
-    const callsUserB: Record<string, unknown>[] = [];
-    const cardB = createTestCard();
     cardB.card.setConfig({
       type: "custom:ingress-card",
       url: "/5c53de3b_esphome",
-    });
-    const hassB = createMockHass((params) => {
-      callsUserB.push(params);
-      if (params.type === "supervisor/ingress/info") {
-        return Promise.resolve({
-          ingress_url: "/api/hassio_ingress/abc/",
-          slug: "5c53de3b_esphome",
-        });
-      }
-      return Promise.resolve({session: "session-user-b"});
     });
     hassB.user = {id: "user-b"};
     cardB.card.hass = hassB;
@@ -385,8 +384,8 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("does not reuse cached session when hass.user.id is missing", async () => {
-    const calls: Record<string, unknown>[] = [];
-    const {card, refreshSession} = createTestCard();
+    const calls: Record<string, unknown>[] = [],
+      {card, refreshSession} = createTestCard();
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = createMockHass((params) => {
       calls.push(params);
@@ -417,8 +416,24 @@ void describe("DynamicIngressCard", () => {
 
   void it("ignores pending validate_session if hass switches users mid-flight", async () => {
     const {promise: gate, resolve: releaseValidation} =
-      Promise.withResolvers<undefined>();
-    const {card, refreshSession} = createTestCard();
+        Promise.withResolvers<undefined>(),
+      {card, refreshSession} = createTestCard(),
+      // Starts a refresh for user-a, then switches hass to user-b before validation resolves
+      switchUserDuringRefresh = (): Promise<string | null> => {
+        const pendingRefresh = refreshSession();
+        card.hass = createMockHass((params) => {
+          if (params.type === "supervisor/ingress/info") {
+            return Promise.resolve({
+              ingress_url: "/api/hassio_ingress/abc/",
+              slug: "5c53de3b_esphome",
+            });
+          }
+          return Promise.resolve({session: "session-user-b"});
+        }, "user-b");
+
+        releaseValidation(undefined);
+        return pendingRefresh;
+      };
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
 
     card.hass = createMockHass((params) => {
@@ -435,35 +450,20 @@ void describe("DynamicIngressCard", () => {
     }, "user-a");
     await delay(0);
 
-    // Start refresh for user-a, then switch hass to user-b before validation resolves
-    const pendingRefresh = refreshSession();
-    card.hass = createMockHass((params) => {
-      if (params.type === "supervisor/ingress/info") {
-        return Promise.resolve({
-          ingress_url: "/api/hassio_ingress/abc/",
-          slug: "5c53de3b_esphome",
-        });
-      }
-      return Promise.resolve({session: "session-user-b"});
-    }, "user-b");
-
-    releaseValidation(undefined);
-    const staleResult = await pendingRefresh;
-    assert.equal(staleResult, null);
+    assert.equal(await switchUserDuringRefresh(), null);
     await delay(0);
 
-    const stored = sessionStorage.getItem("ingress_session");
-    assert.ok(stored);
-    assert.deepEqual(JSON.parse(stored), {
-      session: "session-user-b",
-      userId: "user-b",
-    });
+    assert.deepEqual(
+      JSON.parse(sessionStorage.getItem("ingress_session") ?? "null"),
+      {session: "session-user-b", userId: "user-b"},
+    );
     card.disconnectedCallback();
   });
 
   void it("does not reuse session across account switch on direct ingress URLs", async () => {
-    const callsUserB: Record<string, unknown>[] = [];
-    const cardA = createTestCard();
+    const callsUserB: Record<string, unknown>[] = [],
+      cardA = createTestCard(),
+      cardB = createTestCard();
     cardA.card.setConfig({
       type: "custom:ingress-card",
       url: "/api/hassio_ingress/direct123",
@@ -475,7 +475,6 @@ void describe("DynamicIngressCard", () => {
     await delay(0);
     cardA.card.disconnectedCallback();
 
-    const cardB = createTestCard();
     cardB.card.setConfig({
       type: "custom:ingress-card",
       url: "/api/hassio_ingress/direct123",
@@ -494,44 +493,44 @@ void describe("DynamicIngressCard", () => {
 
   void it("ignores pending create_session if hass.user.id mutates in-place", async () => {
     const {promise: gate, resolve: releaseCreate} =
-      Promise.withResolvers<undefined>();
-    const {card} = createTestCard();
-    const createSession = Reflect.get(card, "_createIngressSession") as (
-      slug: string,
-      hass: HomeAssistant,
-    ) => Promise<string | null>;
-
-    const sharedHass = createMockHass(
-      () => gate.then(() => ({session: "session-user-a"})),
-      "user-a",
-    );
+        Promise.withResolvers<undefined>(),
+      {card} = createTestCard(),
+      createSession = Reflect.get(card, "_createIngressSession") as (
+        slug: string,
+        hass: HomeAssistant,
+      ) => Promise<string | null>,
+      sharedHass = createMockHass(
+        () => gate.then(() => ({session: "session-user-a"})),
+        "user-a",
+      ),
+      switchUserDuringCreate = (): Promise<string | null> => {
+        const pendingCreate = createSession.call(
+          card,
+          "5c53de3b_esphome",
+          sharedHass,
+        );
+        sharedHass.user = {id: "user-b"};
+        releaseCreate(undefined);
+        return pendingCreate;
+      };
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = sharedHass;
 
-    const pendingCreate = createSession.call(
-      card,
-      "5c53de3b_esphome",
-      sharedHass,
-    );
-    sharedHass.user = {id: "user-b"};
-    releaseCreate(undefined);
-
-    const result = await pendingCreate;
-    assert.equal(result, null);
+    assert.equal(await switchUserDuringCreate(), null);
     assert.equal(sessionStorage.getItem("ingress_session"), null);
     card.disconnectedCallback();
   });
 
   void describe("add-on session negotiation", () => {
-    const slug = "5c53de3b_esphome";
-    const ingressUrl = "/api/hassio_ingress/test-addon/";
-    const storageKey = "ingress_session";
-    const infoRequest = {slug, type: "supervisor/ingress/info"};
-    const createRequest = {slug, type: "supervisor/ingress/session"};
-    const validateRequest = {
-      session: "saved-token",
-      type: "supervisor/ingress/validate_session",
-    };
+    const slug = "5c53de3b_esphome",
+      ingressUrl = "/api/hassio_ingress/test-addon/",
+      storageKey = "ingress_session",
+      infoRequest = {slug, type: "supervisor/ingress/info"},
+      createRequest = {slug, type: "supervisor/ingress/session"},
+      validateRequest = {
+        session: "saved-token",
+        type: "supervisor/ingress/validate_session",
+      };
 
     for (const {name, stored, validates, replaces} of [
       {
@@ -555,10 +554,10 @@ void describe("DynamicIngressCard", () => {
       {name: "malformed", replaces: true, stored: "{", validates: false},
     ]) {
       void it(`handles a stored session on a fresh card (${name})`, async (t) => {
-        const {card, shadow} = createTestCard();
+        const calls: Record<string, unknown>[] = [],
+          {card, shadow} = createTestCard();
         t.after(() => card.disconnectedCallback());
         sessionStorage.setItem(storageKey, stored);
-        const calls: Record<string, unknown>[] = [];
         card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
         card.hass = createMockHass((params) => {
           calls.push(params);
@@ -596,9 +595,9 @@ void describe("DynamicIngressCard", () => {
     }
 
     void it("stops before creating a session when the add-on has no ingress URL", async (t) => {
-      const {card, shadow} = createTestCard();
+      const calls: Record<string, unknown>[] = [],
+        {card, shadow} = createTestCard();
       t.after(() => card.disconnectedCallback());
-      const calls: Record<string, unknown>[] = [];
       card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
       card.hass = createMockHass((params) => {
         calls.push(params);
@@ -614,9 +613,9 @@ void describe("DynamicIngressCard", () => {
     });
 
     void it("does not fall back when session creation is denied after a successful lookup", async (t) => {
-      const {card, shadow} = createTestCard();
+      const calls: Record<string, unknown>[] = [],
+        {card, shadow} = createTestCard();
       t.after(() => card.disconnectedCallback());
-      const calls: Record<string, unknown>[] = [];
       card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
       card.hass = createMockHass((params) => {
         calls.push(params);
@@ -641,9 +640,9 @@ void describe("DynamicIngressCard", () => {
     });
 
     void it("resolves a legacy add-on name to its canonical slug and preserves the subpath", async (t) => {
-      const {card, shadow} = createTestCard();
+      const calls: Record<string, unknown>[] = [],
+        {card, shadow} = createTestCard();
       t.after(() => card.disconnectedCallback());
-      const calls: Record<string, unknown>[] = [];
       card.setConfig({
         type: "custom:ingress-card",
         url: "/local_dashboard/devices?view=list#top",
@@ -699,14 +698,11 @@ void describe("DynamicIngressCard", () => {
     for (const rejectOldLookup of [false, true]) {
       const outcome = rejectOldLookup ? "failure" : "success";
       void it(`ignores a stale add-on lookup ${outcome} after the target changes`, async (t) => {
-        const {card, shadow} = createTestCard();
+        const {card, shadow} = createTestCard(),
+          lookup = Promise.withResolvers<{ingress_url: string; slug: string}>(),
+          calls: Record<string, unknown>[] = [],
+          newUrl = "https://example.com/dashboard";
         t.after(() => card.disconnectedCallback());
-        const lookup = Promise.withResolvers<{
-          ingress_url: string;
-          slug: string;
-        }>();
-        const calls: Record<string, unknown>[] = [];
-        const newUrl = "https://example.com/dashboard";
         card.setConfig({type: "custom:ingress-card", url: `/${slug}`});
         card.hass = createMockHass((params) => {
           calls.push(params);
@@ -733,12 +729,10 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("shows a template subscription error as text without requesting ingress", async (t) => {
-    const {card, shadow} = createTestCard();
+    const {card, shadow} = createTestCard(),
+      callWS = t.mock.fn(() => Promise.reject(new Error("Unexpected WS call"))),
+      hass = createMockHass(callWS);
     t.after(() => card.disconnectedCallback());
-    const callWS = t.mock.fn(() =>
-      Promise.reject(new Error("Unexpected WS call")),
-    );
-    const hass = createMockHass(callWS);
     hass.connection.subscribeMessage = (): Promise<() => void> =>
       Promise.reject({
         code: "template_error",
@@ -762,31 +756,30 @@ void describe("DynamicIngressCard", () => {
 
   void it("preserves pending session when hass updates for the same user and connection", async () => {
     const {promise: gate, resolve: releaseCreate} =
-      Promise.withResolvers<undefined>();
-    const {card, shadow} = createTestCard();
-    const sharedConnection = {
-      subscribeMessage: (): Promise<() => void> =>
-        Promise.resolve(() => {
-          /* empty */
-        }),
-    };
-
-    const hass1: HomeAssistant = {
-      callWS: <T>(params: {
-        type: string;
-        [key: string]: unknown;
-      }): Promise<T> => {
-        if (params.type === "supervisor/ingress/info") {
-          return Promise.resolve({
-            ingress_url: "/api/hassio_ingress/state123/",
-            slug: "5c53de3b_esphome",
-          } as T);
-        }
-        return gate.then(() => ({session: "same-user-tok"}) as T);
+        Promise.withResolvers<undefined>(),
+      {card, shadow} = createTestCard(),
+      sharedConnection = {
+        subscribeMessage: (): Promise<() => void> =>
+          Promise.resolve(() => {
+            /* empty */
+          }),
       },
-      connection: sharedConnection,
-      user: {id: "user-1"},
-    };
+      hass1: HomeAssistant = {
+        callWS: <T>(params: {
+          type: string;
+          [key: string]: unknown;
+        }): Promise<T> => {
+          if (params.type === "supervisor/ingress/info") {
+            return Promise.resolve({
+              ingress_url: "/api/hassio_ingress/state123/",
+              slug: "5c53de3b_esphome",
+            } as T);
+          }
+          return gate.then(() => ({session: "same-user-tok"}) as T);
+        },
+        connection: sharedConnection,
+        user: {id: "user-1"},
+      };
 
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = hass1;
@@ -798,17 +791,16 @@ void describe("DynamicIngressCard", () => {
     await delay(0);
 
     assert.ok(shadow.innerHTML.includes("/api/hassio_ingress/state123/"));
-    const stored = sessionStorage.getItem("ingress_session");
-    assert.ok(stored);
-    assert.deepEqual(JSON.parse(stored), {
-      session: "same-user-tok",
-      userId: "user-1",
-    });
+    assert.deepEqual(
+      JSON.parse(sessionStorage.getItem("ingress_session") ?? "null"),
+      {session: "same-user-tok", userId: "user-1"},
+    );
     card.disconnectedCallback();
   });
 
   void it("unmounts existing iframe on user switch and skips keep-alive for external URLs", async () => {
-    const {card, refreshSession, shadow} = createTestCard();
+    const {card, refreshSession, shadow} = createTestCard(),
+      {promise: gate, resolve: release} = Promise.withResolvers<undefined>();
     card.setConfig({type: "custom:ingress-card", url: "https://example.com"});
     card.hass = createMockHass(
       () => Promise.reject(new Error("Should not callWS for external URL")),
@@ -819,8 +811,6 @@ void describe("DynamicIngressCard", () => {
     assert.equal(await refreshSession(), null);
 
     // Switch to an async add-on card and verify user switch unmounts the iframe immediately
-    const {promise: gate, resolve: release} =
-      Promise.withResolvers<undefined>();
     card.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card.hass = createMockHass((params) => {
       if (params.type === "supervisor/ingress/info") {
@@ -901,10 +891,10 @@ void describe("DynamicIngressCard", () => {
 
     void it("refuses to embed javascript: URLs from templates", async () => {
       // Built at runtime so the no-script-url lint rule does not flag the test
-      const scriptScheme = ["java", "script:"].join("");
-      const {card, shadow} = createTestCard();
+      const scriptScheme = ["java", "script:"].join(""),
+        {card, shadow} = createTestCard(),
+        hass = createMockHass(() => Promise.reject(new Error("unused")));
       card.setConfig({type: "custom:ingress-card", url: "{{ states('x') }}"});
-      const hass = createMockHass(() => Promise.reject(new Error("unused")));
       hass.connection.subscribeMessage = <T>(
         callback: (result: T) => void,
       ): Promise<() => void> => {
@@ -966,12 +956,12 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("removes the iframe at once when its permissions change", async () => {
-    const {card, shadow} = createTestCard();
-    const config = {
-      allow: "camera; microphone",
-      type: "custom:ingress-card",
-      url: "/5c53de3b_esphome",
-    };
+    const {card, shadow} = createTestCard(),
+      config = {
+        allow: "camera; microphone",
+        type: "custom:ingress-card",
+        url: "/5c53de3b_esphome",
+      };
     let holdLookup = false;
     card.setConfig(config);
     card.hass = createMockHass((params) => {
@@ -1099,36 +1089,36 @@ void describe("DynamicIngressCard", () => {
   });
 
   void it("refreshes session and reloads the iframe on WebSocket reconnect", async () => {
-    const handlers: (() => void)[] = [];
-    let validateCalls = 0;
-    let reloadedSrc: string | null = null;
-    const card = new DynamicIngressCard();
-    const shadow = {
-      innerHTML: "",
-      querySelector: (selector: string): {src: string} | null =>
-        selector === "iframe"
-          ? {
-              set src(value: string) {
-                reloadedSrc = value;
-              },
-            }
-          : null,
-    };
+    let validateCalls = 0,
+      reloadedSrc: string | null = null;
+    const handlers: (() => void)[] = [],
+      card = new DynamicIngressCard(),
+      shadow = {
+        innerHTML: "",
+        querySelector: (selector: string): {src: string} | null =>
+          selector === "iframe"
+            ? {
+                set src(value: string) {
+                  reloadedSrc = value;
+                },
+              }
+            : null,
+      },
+      hass = createMockHass((params) => {
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({
+            ingress_url: "/api/hassio_ingress/reconnect123/",
+            slug: "5c53de3b_esphome",
+          });
+        }
+        if (params.type === "supervisor/ingress/validate_session") {
+          validateCalls += 1;
+          return Promise.resolve(null);
+        }
+        return Promise.resolve({session: "tok-reconnect"});
+      });
     Object.defineProperty(card, "shadowRoot", {value: shadow, writable: true});
 
-    const hass = createMockHass((params) => {
-      if (params.type === "supervisor/ingress/info") {
-        return Promise.resolve({
-          ingress_url: "/api/hassio_ingress/reconnect123/",
-          slug: "5c53de3b_esphome",
-        });
-      }
-      if (params.type === "supervisor/ingress/validate_session") {
-        validateCalls += 1;
-        return Promise.resolve(null);
-      }
-      return Promise.resolve({session: "tok-reconnect"});
-    });
     hass.connection.addEventListener = (
       event: "ready",
       callback: () => void,
@@ -1177,8 +1167,7 @@ void describe("DynamicIngressCard", () => {
     });
     await delay(0);
 
-    const replaced = await card.keepAliveTick();
-    assert.equal(replaced, true);
+    assert.equal(await card.keepAliveTick(), true);
     card.disconnectedCallback();
   });
 
@@ -1218,53 +1207,50 @@ void describe("DynamicIngressCard", () => {
 
   void it("shares one keep-alive interval across cards and reloads peers on replacement", async (t) => {
     t.mock.timers.enable({apis: ["setInterval"]});
-    let validateCalls = 0;
-    let sessionCalls = 0;
-    const reloads: (string | null)[] = [null, null];
-
-    const makeCardWithReloadSpy = (index: number): DynamicIngressCard => {
-      const card = new DynamicIngressCard();
-      const shadow = {
-        innerHTML: "",
-        querySelector: (selector: string): {src: string} | null =>
-          selector === "iframe"
-            ? {
-                set src(value: string) {
-                  reloads[index] = value;
-                },
-              }
-            : null,
-      };
-      Object.defineProperty(card, "shadowRoot", {
-        value: shadow,
-        writable: true,
-      });
-      return card;
-    };
-
-    const card1 = makeCardWithReloadSpy(0);
-    const card2 = makeCardWithReloadSpy(1);
+    let validateCalls = 0,
+      sessionCalls = 0;
+    const reloads: (string | null)[] = [null, null],
+      makeCardWithReloadSpy = (index: number): DynamicIngressCard => {
+        const card = new DynamicIngressCard(),
+          shadow = {
+            innerHTML: "",
+            querySelector: (selector: string): {src: string} | null =>
+              selector === "iframe"
+                ? {
+                    set src(value: string) {
+                      reloads[index] = value;
+                    },
+                  }
+                : null,
+          };
+        Object.defineProperty(card, "shadowRoot", {
+          value: shadow,
+          writable: true,
+        });
+        return card;
+      },
+      card1 = makeCardWithReloadSpy(0),
+      card2 = makeCardWithReloadSpy(1),
+      sharedHass = createMockHass((params) => {
+        if (params.type === "supervisor/ingress/info") {
+          return Promise.resolve({
+            ingress_url: "/api/hassio_ingress/shared123/",
+            slug: "5c53de3b_esphome",
+          });
+        }
+        if (params.type === "supervisor/ingress/validate_session") {
+          validateCalls += 1;
+          return validateCalls === 1
+            ? Promise.resolve(null)
+            : Promise.reject(new Error("Expired"));
+        }
+        sessionCalls += 1;
+        return Promise.resolve({session: `shared-tok-${sessionCalls}`});
+      }, "user-shared");
     t.after(() => {
       card1.disconnectedCallback();
       card2.disconnectedCallback();
     });
-
-    const sharedHass = createMockHass((params) => {
-      if (params.type === "supervisor/ingress/info") {
-        return Promise.resolve({
-          ingress_url: "/api/hassio_ingress/shared123/",
-          slug: "5c53de3b_esphome",
-        });
-      }
-      if (params.type === "supervisor/ingress/validate_session") {
-        validateCalls += 1;
-        return validateCalls === 1
-          ? Promise.resolve(null)
-          : Promise.reject(new Error("Expired"));
-      }
-      sessionCalls += 1;
-      return Promise.resolve({session: `shared-tok-${sessionCalls}`});
-    }, "user-shared");
 
     card1.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
     card2.setConfig({type: "custom:ingress-card", url: "/5c53de3b_esphome"});
