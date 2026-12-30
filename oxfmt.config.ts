@@ -1,25 +1,5 @@
-import {defineConfig} from "oxfmt";
+import format from '@mbrevda/tooling-configs/oxfmt'
 
-export default defineConfig({
-  bracketSpacing: false,
-  embeddedLanguageFormatting: "auto",
-  ignorePatterns: ["dist/**", "node_modules/**"],
-  objectWrap: "collapse",
-  printWidth: 80,
-  sortImports: {
-    groups: [
-      ["type-import", "value-builtin", "value-external"],
-      ["type-internal", "value-internal"],
-      [
-        "type-parent",
-        "type-sibling",
-        "type-index",
-        "value-parent",
-        "value-sibling",
-        "value-index",
-      ],
-      "unknown",
-    ],
-    newlinesBetween: false,
-  },
-});
+const config = {...format, ignorePatterns: ['dist/**', 'node_modules/**']}
+
+export default config

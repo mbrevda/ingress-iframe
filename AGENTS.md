@@ -16,7 +16,7 @@ A Home Assistant Lovelace custom card plugin that embeds Supervisor Ingress add-
 - **Node runs TypeScript directly** for development and test execution via native type stripping.
 - Imports use the `#src/*` and `#test/*` package aliases and **must include the `.ts` extension** (`allowImportingTsExtensions`).
 - `verbatimModuleSyntax` is on. Type-only imports must be top-level `import type { ... }`.
-- **Lint & Format is oxlint + oxfmt**. Run `npm run lint` or `npm run lint:fix`. Filenames use camelCase (`unicorn/filename-case`).
+- **Lint & Format is oxlint + oxfmt**, with the shared settings from `@mbrevda/tooling-configs`. Run `npm run lint` or `npm run lint:fix`. Filenames use camelCase (`unicorn/filename-case`).
 - **NEVER** disable lint rules or change linter configurations without explicit user direction.
 
 ## Commands
