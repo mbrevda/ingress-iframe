@@ -93,7 +93,8 @@ const KEEP_ALIVE_INTERVAL_MS = 60 * 1000,
       ? HTMLElement
       : (class {} as unknown as typeof HTMLElement)
 let sharedKeepAliveInterval: ReturnType<typeof setInterval> | null = null,
-  sharedKeepAliveInFlight = false
+  sharedKeepAliveInFlight = false,
+  loggedOut = false
 
 function getConnectionKey(connection: object): symbol {
   const key = connectionKeys.get(connection) ?? Symbol('ha-connection')
@@ -247,20 +248,20 @@ function getStoredSession(ownerId: string | null): string | null {
     if (typeof sessionStorage === 'undefined') return null
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY),
       parsed: unknown = JSON.parse(raw ?? 'null')
-    if (!raw) return null
     if (
       typeof parsed === 'object' &&
       parsed !== null &&
       'session' in parsed &&
       'userId' in parsed &&
       typeof (parsed as {session: unknown}).session === 'string' &&
-      (parsed as {session: string}).session.length > 0
+      (parsed as {session: string}).session.length > 0 &&
+      (parsed as {userId: unknown}).userId === ownerId
     ) {
-      if ((parsed as {userId: unknown}).userId === ownerId) {
-        return (parsed as {session: string}).session
-      }
-      clearIngressCookie()
+      return (parsed as {session: string}).session
     }
+    // The cookie is shared by every tab and outlives them, so one that this tab
+    // cannot attribute to the user may belong to somebody else
+    clearIngressCookie()
     sessionStorage.removeItem(SESSION_STORAGE_KEY)
     return null
   } catch {
@@ -295,12 +296,16 @@ function clearIngressSession(): void {
 }
 
 /**
- * Drops the Ingress session on logout. A logout reloads the page without
- * removing any card. The listener outlives the cards, because logout happens on
- * the profile page.
+ * Drops the Ingress session on logout, and stops pending and later requests from
+ * writing it back before the page reloads. The listener outlives the cards,
+ * because logout happens on the profile page.
  */
 function watchLogout(target: Pick<EventTarget, 'addEventListener'>): void {
-  target.addEventListener('hass-logout', clearIngressSession)
+  loggedOut = false
+  target.addEventListener('hass-logout', () => {
+    loggedOut = true
+    clearIngressSession()
+  })
 }
 
 function numberOr<T>(value: unknown, fallback: T): number | T {
@@ -699,7 +704,7 @@ class DynamicIngressCard extends BaseElement {
     // A removed card may hold the `hass` object of a user who has since logged
     // out, so its pending requests must not write the shared cookie. A card
     // that is only moved is attached again before any response arrives.
-    if (this._removed) return false
+    if (this._removed || loggedOut) return false
     if (!this._hass) return true
     const currentOwnerId = this._hass.user?.id ?? null
     return (
@@ -852,6 +857,8 @@ class DynamicIngressCard extends BaseElement {
     if (addonMatch) {
       this._isIngressTarget = true
       this._startKeepAlive()
+      // Drops another user's cookie even if the lookup below is denied
+      this._getCachedSession(hass)
       try {
         const info = await getAddonInfo(addonMatch.addonSlug, hass)
         if (seq !== this._resolveSeq) return
