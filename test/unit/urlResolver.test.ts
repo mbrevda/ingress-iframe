@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import {describe, it} from 'node:test'
+import {type TestContext, describe, it} from 'node:test'
 import {
   cleanTarget,
   extractAddonSlug,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
+  isWithinPath,
   parseAspectRatio,
   resolveIngressPath,
   safeCssValue,
@@ -68,6 +69,64 @@ void describe('urlResolver', () => {
 
     void it('leaves external URLs intact when location is not defined', () => {
       assert.equal(stripOrigin('https://google.com'), 'https://google.com')
+    })
+  })
+
+  void describe('stripOrigin on a Home Assistant page', () => {
+    function onPage(t: TestContext, href: string): void {
+      Object.assign(globalThis, {location: new URL(href)})
+      t.after(() => {
+        Reflect.deleteProperty(globalThis, 'location')
+      })
+    }
+
+    void it('strips the current host only', (t) => {
+      onPage(t, 'https://ha.example/lovelace')
+      assert.equal(
+        stripOrigin('https://ha.example/core_ssh?a#b'),
+        '/core_ssh?a#b',
+      )
+      for (const url of [
+        'https://ha.example:8443/app',
+        'https://ha.example.attacker.example/app',
+        'https://ha.example@attacker.example/app',
+      ]) {
+        assert.equal(stripOrigin(url), url)
+      }
+    })
+
+    void it('never turns a path into a reference to another host', (t) => {
+      onPage(t, 'https://ha.example/lovelace')
+      for (const url of [
+        'https://ha.example//attacker.example/path',
+        String.raw`https://ha.example/\attacker.example/path`,
+        'https://ha.example/..//attacker.example/path',
+      ]) {
+        assert.equal(stripOrigin(url), url)
+        assert.equal(extractAddonSlug(url), null)
+      }
+    })
+  })
+
+  void describe('isWithinPath', () => {
+    const base = '/api/hassio_ingress/abc/'
+
+    void it('accepts paths under the base', () => {
+      for (const suffix of ['', 'ui', '?a=/../x', '#/../x', 'a/../b']) {
+        assert.equal(isWithinPath(`${base}${suffix}`, base), true)
+      }
+    })
+
+    void it('rejects paths that leave the base', () => {
+      for (const suffix of [
+        '../other/',
+        '%2e%2e/other/',
+        '.%2E/other/',
+        String.raw`..\other/`,
+        '.\t./other/',
+      ]) {
+        assert.equal(isWithinPath(`${base}${suffix}`, base), false)
+      }
     })
   })
 

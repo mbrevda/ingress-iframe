@@ -2,9 +2,11 @@ import {
   type HassPanelInfo,
   cleanTarget,
   extractAddonSlug,
+  isHttpsOnHttpPage,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
+  isWithinPath,
   parseAspectRatio,
   resolveIngressPath,
   safeCssValue,
@@ -851,7 +853,11 @@ class DynamicIngressCard extends BaseElement {
       return
     }
 
-    let resolvedUrl = localTarget,
+    // An Ingress add-on is always loaded from the page's own origin, which
+    // holds its cookie. Any other https URL keeps its scheme.
+    let resolvedUrl = isHttpsOnHttpPage(cleanTarget(target))
+        ? cleanTarget(target)
+        : localTarget,
       resolvedSlug: string | null = null
 
     if (addonMatch) {
@@ -870,11 +876,17 @@ class DynamicIngressCard extends BaseElement {
           return
         }
 
+        resolvedUrl = joinIngressUrl(info.ingress_url, addonMatch.subpath)
+        if (!isWithinPath(resolvedUrl, info.ingress_url)) {
+          this._showError(
+            `The path after addon '${addonMatch.addonSlug}' leads outside the addon.`,
+          )
+          return
+        }
+
         resolvedSlug = info.slug ?? addonMatch.addonSlug
         if (!(await this._ensureIngressSession(resolvedSlug, hass))) return
         if (seq !== this._resolveSeq) return
-
-        resolvedUrl = joinIngressUrl(info.ingress_url, addonMatch.subpath)
       } catch (err: unknown) {
         if (seq !== this._resolveSeq) return
         this._showError(
