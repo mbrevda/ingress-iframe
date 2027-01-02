@@ -284,6 +284,25 @@ function storeSession(session: string, ownerId: string | null): void {
   }
 }
 
+function clearIngressSession(): void {
+  clearIngressCookie()
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    sessionStorage.removeItem(SESSION_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+/**
+ * Drops the Ingress session on logout. A logout reloads the page without
+ * removing any card. The listener outlives the cards, because logout happens on
+ * the profile page.
+ */
+function watchLogout(target: Pick<EventTarget, 'addEventListener'>): void {
+  target.addEventListener('hass-logout', clearIngressSession)
+}
+
 function numberOr<T>(value: unknown, fallback: T): number | T {
   return typeof value === 'number' ? value : fallback
 }
@@ -375,6 +394,8 @@ class DynamicIngressCard extends BaseElement {
 
   private _config?: IngressCardConfig
   private _hass?: HomeAssistant
+  private _userId: string | null = null
+  private _removed = false
   private _layout?: string
   private _initialized = false
   private _currentSrc: string | null = null
@@ -429,6 +450,7 @@ class DynamicIngressCard extends BaseElement {
       if (this.shadowRoot) this.shadowRoot.innerHTML = ''
     }
     if (!rawTarget) {
+      this._cancelPendingLoad()
       this._isIngressTarget = false
       this._stopKeepAlive()
       this._renderPlaceholder()
@@ -438,11 +460,13 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public set hass(hass: HomeAssistant) {
+    // The previous ID is stored rather than read from the previous object,
+    // which may be the same object as the new one.
     const prevHass = this._hass,
-      prevUserId = prevHass?.user?.id ?? null,
       nextUserId = hass?.user?.id ?? null,
-      userChanged = prevUserId !== nextUserId
+      userChanged = this._userId !== nextUserId
     this._hass = hass
+    this._userId = nextUserId
     this._watchConnection()
     if (userChanged) {
       this._ingressSession = null
@@ -464,6 +488,7 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public connectedCallback(): void {
+    this._removed = false
     if (!this.shadowRoot && typeof this.attachShadow === 'function') {
       this.attachShadow({mode: 'open'})
     }
@@ -476,6 +501,7 @@ class DynamicIngressCard extends BaseElement {
   }
 
   public disconnectedCallback(): void {
+    this._removed = true
     this._unwatchConnection()
     if (this._unsubTemplate) {
       this._unsubTemplate()
@@ -571,6 +597,16 @@ class DynamicIngressCard extends BaseElement {
     unregisterActiveIngressCard(this)
   }
 
+  /** Discards template updates and URL resolutions that are still pending. */
+  private _cancelPendingLoad(): void {
+    this._initGen += 1
+    this._resolveSeq += 1
+    if (this._unsubTemplate) {
+      this._unsubTemplate()
+      this._unsubTemplate = null
+    }
+  }
+
   private _init(hass: HomeAssistant): void {
     this._initGen += 1
     const gen = this._initGen,
@@ -660,6 +696,10 @@ class DynamicIngressCard extends BaseElement {
     hassRef: HomeAssistant,
     expectedOwnerId: string | null,
   ): boolean {
+    // A removed card may hold the `hass` object of a user who has since logged
+    // out, so its pending requests must not write the shared cookie. A card
+    // that is only moved is attached again before any response arrives.
+    if (this._removed) return false
     if (!this._hass) return true
     const currentOwnerId = this._hass.user?.id ?? null
     return (
@@ -1146,11 +1186,13 @@ class DynamicIngressCard extends BaseElement {
 export {
   DynamicIngressCard,
   clearIngressCookie,
+  clearIngressSession,
   formatError,
   resolveGridOptions,
   resolveLovelaceGridOptions,
   resolveSandboxAttribute,
   setIngressCookie,
+  watchLogout,
 }
 export type {
   AddonInfo,

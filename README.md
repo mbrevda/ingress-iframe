@@ -26,6 +26,7 @@ Embed any add-on interface (Node-RED, ESPHome, Zigbee2MQTT, Grafana, Music Assis
   - [Example 2: Dashboard Card with Title & Aspect Ratio](#example-2-dashboard-card-with-title--aspect-ratio)
   - [Example 3: Dynamic / Templated URL](#example-3-dynamic--templated-url)
 - [Configuration Reference](#configuration-reference)
+- [Security](#security)
 - [License](#license)
 
 ---
@@ -146,6 +147,14 @@ url: "{{ '5c53de3b_esphome' if is_state('input_boolean.show_esphome', 'on') else
 | `sandbox`                   | `string`  | `allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin allow-scripts allow-downloads` | Custom iframe `sandbox` attribute value (card extension; overrides `allow_open_top_navigation`; ignored if `disable_sandbox` is `true`) |
 | `allow_open_top_navigation` | `boolean` | `false`                                                                                                    | Adds `allow-top-navigation-by-user-activation` to the default `sandbox` attribute                                                       |
 | `disable_sandbox`           | `boolean` | `false`                                                                                                    | Omits the `sandbox` attribute from the iframe                                                                                           |
+
+---
+
+## Security
+
+- An add-on is served from the Home Assistant origin and embedded with `allow-same-origin` and `allow-scripts`, so its scripts have the access of the signed-in user, as they do in the built-in add-on panel. Only trusted add-ons belong in a card.
+- Home Assistant keeps one `ingress_session` cookie per browser profile. Two users who are signed in at the same time need separate profiles.
+- The Ingress session is dropped on logout in a tab that has loaded the card, and otherwise expires 15 minutes after its last use.
 
 ---
 
