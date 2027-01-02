@@ -44,6 +44,8 @@ function createMockHass(
 void describe('DynamicIngressCard', () => {
   beforeEach(() => {
     sessionStorage.clear()
+    // Forgets a logout from an earlier test
+    watchLogout(new EventTarget())
   })
 
   void it('handles setIngressCookie safely in node environment', () => {
@@ -908,7 +910,7 @@ void describe('DynamicIngressCard', () => {
         gate.resolve({session: 'late-token'})
         await delay(0)
 
-        assert.deepEqual(cookies, [])
+        assert.ok(cookies.every((cookie) => cookie.includes('Max-Age=0')))
         assert.equal(
           sessionStorage.getItem('ingress_session'),
           stored ? saved : null,
@@ -956,9 +958,55 @@ void describe('DynamicIngressCard', () => {
       await delay(0)
 
       const names = cookies.map((cookie) => cookie.split(';')[0])
-      assert.equal(names[0], 'ingress_session=tok-1')
-      assert.equal(names[1], 'ingress_session=')
+      const first = names.indexOf('ingress_session=tok-1')
+      assert.ok(first !== -1)
+      assert.equal(names[first + 1], 'ingress_session=')
       assert.equal(names.at(-1), 'ingress_session=tok-2')
+    })
+
+    for (const denied of [
+      'supervisor/ingress/info',
+      'supervisor/ingress/session',
+    ]) {
+      void it(`drops an unattributed cookie when ${denied} is denied`, async (t) => {
+        const cookies = recordCookies(t),
+          {card} = createTestCard()
+        t.after(() => card.disconnectedCallback())
+        card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+        card.hass = createMockHass((params) =>
+          params.type === denied
+            ? Promise.reject({code: 'unauthorized', message: 'Unauthorized'})
+            : Promise.resolve({ingress_url: ingressUrl}),
+        )
+        await delay(0)
+
+        assert.ok(cookies.length > 0)
+        assert.ok(cookies.every((cookie) => cookie.includes('Max-Age=0')))
+      })
+    }
+
+    void it('does not write a session back after logout', async (t) => {
+      const cookies = recordCookies(t),
+        {card, refreshSession} = createTestCard(),
+        gate = Promise.withResolvers<{session: string}>(),
+        target = new EventTarget()
+      t.after(() => card.disconnectedCallback())
+      watchLogout(target)
+      card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+      card.hass = createMockHass((params) =>
+        params.type === 'supervisor/ingress/info'
+          ? Promise.resolve({ingress_url: ingressUrl})
+          : gate.promise,
+      )
+      await delay(0)
+
+      target.dispatchEvent(new Event('hass-logout'))
+      gate.resolve({session: 'former-user-token'})
+      await delay(0)
+      assert.equal(await refreshSession(), null)
+
+      assert.ok(cookies.every((cookie) => cookie.includes('Max-Age=0')))
+      assert.equal(sessionStorage.getItem('ingress_session'), null)
     })
 
     void it('drops the session on logout', (t) => {

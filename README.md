@@ -154,7 +154,7 @@ url: "{{ '5c53de3b_esphome' if is_state('input_boolean.show_esphome', 'on') else
 
 - An add-on is served from the Home Assistant origin and embedded with `allow-same-origin` and `allow-scripts`, so its scripts have the access of the signed-in user, as they do in the built-in add-on panel. Only trusted add-ons belong in a card.
 - Home Assistant keeps one `ingress_session` cookie per browser profile. Two users who are signed in at the same time need separate profiles.
-- The Ingress session is dropped on logout in a tab that has loaded the card, and otherwise expires 15 minutes after its last use.
+- A tab that has loaded the card drops the Ingress session on logout. The card also clears the session cookie when it loads in a tab with no stored session for the signed-in user. In all other cases, the session expires 15 minutes after its last use.
 
 ---
 
