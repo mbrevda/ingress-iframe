@@ -102,21 +102,48 @@ function safeCssValue(value: string, fallback: string): string {
   return /^[^;{}<>"'\\]*$/.test(value) ? value : fallback
 }
 
+/**
+ * Reduces a URL on the current host to its path. A path that starts with `//`
+ * stays absolute, because on its own it would name another host.
+ */
 function stripOrigin(target: string): string {
-  if (typeof location !== 'undefined' && target.startsWith(location.origin)) {
-    return target.slice(location.origin.length)
+  if (typeof location === 'undefined' || !/^https?:\/\//i.test(target)) {
+    return target
   }
   try {
-    if (/^https?:\/\//i.test(target)) {
-      const parsed = new URL(target)
-      if (typeof location !== 'undefined' && parsed.host === location.host) {
-        return `${parsed.pathname}${parsed.search}${parsed.hash}`
-      }
+    const {hash, host, pathname, search} = new URL(target)
+    if (host === location.host && !pathname.startsWith('//')) {
+      return `${pathname}${search}${hash}`
     }
   } catch {
     // Ignore URL parse error
   }
   return target
+}
+
+/** Reports whether loading the path of an https URL would downgrade it. */
+function isHttpsOnHttpPage(target: string): boolean {
+  return (
+    typeof location !== 'undefined' &&
+    location.protocol === 'http:' &&
+    /^https:\/\//i.test(target)
+  )
+}
+
+/**
+ * Reports whether a URL stays under a base path once the browser has resolved
+ * `..` segments, in any of their spellings.
+ */
+function isWithinPath(value: string, basePath: string): boolean {
+  try {
+    const page =
+        typeof location === 'undefined' ? FRAME_URL_BASE : location.href,
+      base = new URL(`${basePath.replace(/\/+$/, '')}/`, page),
+      url = new URL(value, page)
+    return url.origin === base.origin && url.pathname.startsWith(base.pathname)
+  } catch {
+    return false
+  }
 }
 
 function getPanelSlug(
@@ -214,9 +241,11 @@ export {
   extractAddonSlug,
   findPanelAddon,
   getPanelSlug,
+  isHttpsOnHttpPage,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
+  isWithinPath,
   parseAspectRatio,
   resolveIngressPath,
   safeCssValue,

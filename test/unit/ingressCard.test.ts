@@ -985,6 +985,44 @@ void describe('DynamicIngressCard', () => {
       })
     }
 
+    void it('refuses an add-on subpath that leads to another add-on', async (t) => {
+      const {card, shadow} = createTestCard(),
+        calls: string[] = []
+      t.after(() => card.disconnectedCallback())
+      card.setConfig({
+        type: 'custom:ingress-card',
+        url: `${slug}/../other-addon/`,
+      })
+      card.hass = createMockHass((params) => {
+        calls.push(params.type)
+        return Promise.resolve({ingress_url: ingressUrl})
+      })
+      await delay(0)
+
+      assert.deepEqual(calls, ['supervisor/ingress/info'])
+      assert.ok(shadow.innerHTML.includes('leads outside the addon'))
+      assert.ok(!shadow.innerHTML.includes('<iframe'))
+    })
+
+    void it('keeps https for a URL on the host of an http page', async (t) => {
+      const {card, shadow} = createTestCard(),
+        url = 'https://ha.example/app?token=a'
+      Object.assign(globalThis, {
+        location: new URL('http://ha.example/lovelace'),
+      })
+      t.after(() => {
+        card.disconnectedCallback()
+        Reflect.deleteProperty(globalThis, 'location')
+      })
+      card.setConfig({type: 'custom:ingress-card', url})
+      card.hass = createMockHass(() =>
+        Promise.reject(new Error('Unexpected WS call')),
+      )
+      await delay(0)
+
+      assert.ok(shadow.innerHTML.includes(`src="${url}"`))
+    })
+
     void it('does not write a session back after logout', async (t) => {
       const cookies = recordCookies(t),
         {card, refreshSession} = createTestCard(),
