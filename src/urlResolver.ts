@@ -102,21 +102,39 @@ function safeCssValue(value: string, fallback: string): string {
   return /^[^;{}<>"'\\]*$/.test(value) ? value : fallback
 }
 
+/**
+ * Returns the path, query, and fragment of an absolute http or https URL on
+ * the current origin, so that the target can be matched as a local path. Any
+ * other target is returned unchanged. A path that starts with `//` is kept
+ * absolute, because a bare `//host/...` reference names a different host.
+ * Origins are compared as whole values, so a different scheme or port is not
+ * stripped.
+ */
 function stripOrigin(target: string): string {
-  if (typeof location !== 'undefined' && target.startsWith(location.origin)) {
-    return target.slice(location.origin.length)
+  if (typeof location === 'undefined' || !/^https?:\/\//i.test(target)) {
+    return target
   }
   try {
-    if (/^https?:\/\//i.test(target)) {
-      const parsed = new URL(target)
-      if (typeof location !== 'undefined' && parsed.host === location.host) {
-        return `${parsed.pathname}${parsed.search}${parsed.hash}`
-      }
+    const parsed = new URL(target)
+    if (parsed.origin !== location.origin || parsed.pathname.startsWith('//')) {
+      return target
     }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
   } catch {
-    // Ignore URL parse error
+    return target
   }
-  return target
+}
+
+/**
+ * Reports whether a path or path-plus-query string contains a `.` or `..`
+ * segment, including percent-encoded forms, which browsers resolve to another
+ * path. The query string and fragment are ignored.
+ */
+function hasDotSegment(path: string): boolean {
+  const pathOnly = path.split(/[?#]/)[0] ?? ''
+  return pathOnly
+    .split(/[/\\]/)
+    .some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))
 }
 
 function getPanelSlug(
@@ -214,6 +232,7 @@ export {
   extractAddonSlug,
   findPanelAddon,
   getPanelSlug,
+  hasDotSegment,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
