@@ -1,4 +1,4 @@
-import {DynamicIngressCard} from '#src/ingressCard.ts'
+import {DynamicIngressCard, watchLogout} from '#src/ingressCard.ts'
 import {IngressCardEditor} from '#src/ingressCardEditor.ts'
 
 type CustomCardInfo = {
@@ -18,6 +18,8 @@ if (!globalThis.customElements.get('ingress-card')) {
 if (!globalThis.customElements.get('ingress-card-editor')) {
   globalThis.customElements.define('ingress-card-editor', IngressCardEditor)
 }
+
+watchLogout(globalThis)
 
 const customGlobal = globalThis as CustomGlobal
 customGlobal.customCards ??= []

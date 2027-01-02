@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {beforeEach, describe, it} from 'node:test'
+import {type TestContext, beforeEach, describe, it} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {
   DynamicIngressCard,
@@ -7,6 +7,7 @@ import {
   clearIngressCookie,
   formatError,
   setIngressCookie,
+  watchLogout,
 } from '#src/ingressCard.ts'
 
 function createTestCard(): {
@@ -823,6 +824,155 @@ void describe('DynamicIngressCard', () => {
     await delay(0)
     assert.ok(shadow.innerHTML.includes('/api/hassio_ingress/newtok/'))
     card.disconnectedCallback()
+  })
+
+  void describe('pending work and logout', () => {
+    const slug = '5c53de3b_esphome',
+      ingressUrl = '/api/hassio_ingress/pending/'
+
+    function recordCookies(t: TestContext): string[] {
+      const writes: string[] = []
+      function FakeDocument(): void {
+        /* stands in for the DOM Document constructor */
+      }
+      Object.defineProperty(FakeDocument.prototype, 'cookie', {
+        set: (value: string) => {
+          writes.push(value)
+        },
+      })
+      Object.assign(globalThis, {Document: FakeDocument, document: {}})
+      t.after(() => {
+        Reflect.deleteProperty(globalThis, 'Document')
+        Reflect.deleteProperty(globalThis, 'document')
+      })
+      return writes
+    }
+
+    void it('ignores template updates after the URL is cleared', async (t) => {
+      const {card, shadow} = createTestCard(),
+        unsubscribe = t.mock.fn(),
+        hass = createMockHass(() =>
+          Promise.reject(new Error('Unexpected WS call')),
+        )
+      let update: (url: string) => void = () => {
+        /* replaced on subscribe */
+      }
+      hass.connection.subscribeMessage = <T>(
+        callback: (result: T) => void,
+      ): Promise<() => void> => {
+        update = callback as (url: string) => void
+        return Promise.resolve(unsubscribe)
+      }
+      card.setConfig({type: 'custom:ingress-card', url: "{{ 'x' }}"})
+      card.hass = hass
+      await delay(0)
+
+      card.setConfig({type: 'custom:ingress-card', url: ''})
+      update('https://example.com')
+      await delay(0)
+
+      assert.equal(unsubscribe.mock.callCount(), 1)
+      assert.ok(!shadow.innerHTML.includes('<iframe'))
+    })
+
+    void it('ignores an add-on lookup that finishes after the URL is cleared', async () => {
+      const {card, shadow} = createTestCard(),
+        lookup = Promise.withResolvers<{ingress_url: string}>()
+      card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+      card.hass = createMockHass(() => lookup.promise)
+
+      card.setConfig({type: 'custom:ingress-card', url: ''})
+      lookup.resolve({ingress_url: ingressUrl})
+      await delay(0)
+
+      assert.ok(!shadow.innerHTML.includes('<iframe'))
+    })
+
+    for (const stored of [false, true]) {
+      const request = stored ? 'validation' : 'creation'
+      void it(`discards a session ${request} that finishes after the card is removed`, async (t) => {
+        const cookies = recordCookies(t),
+          {card} = createTestCard(),
+          gate = Promise.withResolvers<{session: string}>(),
+          saved = '{"session":"saved-token","userId":"user-1"}'
+        if (stored) sessionStorage.setItem('ingress_session', saved)
+        card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+        card.hass = createMockHass((params) =>
+          params.type === 'supervisor/ingress/info'
+            ? Promise.resolve({ingress_url: ingressUrl})
+            : gate.promise,
+        )
+        await delay(0)
+
+        card.disconnectedCallback()
+        gate.resolve({session: 'late-token'})
+        await delay(0)
+
+        assert.deepEqual(cookies, [])
+        assert.equal(
+          sessionStorage.getItem('ingress_session'),
+          stored ? saved : null,
+        )
+      })
+    }
+
+    void it('finishes loading after the card is moved in the DOM', async (t) => {
+      const {card, shadow} = createTestCard(),
+        lookup = Promise.withResolvers<{ingress_url: string}>()
+      t.after(() => card.disconnectedCallback())
+      card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+      card.hass = createMockHass((params) =>
+        params.type === 'supervisor/ingress/info'
+          ? lookup.promise
+          : Promise.resolve({session: 'moved-token'}),
+      )
+
+      card.disconnectedCallback()
+      card.connectedCallback()
+      lookup.resolve({ingress_url: ingressUrl})
+      await delay(0)
+
+      assert.ok(shadow.innerHTML.includes(`src="${ingressUrl}"`))
+    })
+
+    void it('replaces the session when the same hass object changes user', async (t) => {
+      const cookies = recordCookies(t),
+        {card} = createTestCard()
+      let sessions = 0
+      const hass = createMockHass((params) => {
+        if (params.type === 'supervisor/ingress/info') {
+          return Promise.resolve({ingress_url: ingressUrl})
+        }
+        sessions += 1
+        return Promise.resolve({session: `tok-${sessions}`})
+      }, 'user-a')
+      t.after(() => card.disconnectedCallback())
+      card.setConfig({type: 'custom:ingress-card', url: `/${slug}`})
+      card.hass = hass
+      await delay(0)
+
+      hass.user = {id: 'user-b'}
+      card.hass = hass
+      await delay(0)
+
+      const names = cookies.map((cookie) => cookie.split(';')[0])
+      assert.equal(names[0], 'ingress_session=tok-1')
+      assert.equal(names[1], 'ingress_session=')
+      assert.equal(names.at(-1), 'ingress_session=tok-2')
+    })
+
+    void it('drops the session on logout', (t) => {
+      const cookies = recordCookies(t),
+        target = new EventTarget()
+      sessionStorage.setItem('ingress_session', '{"session":"a","userId":"b"}')
+      watchLogout(target)
+
+      target.dispatchEvent(new Event('hass-logout'))
+
+      assert.ok(cookies[0]?.startsWith('ingress_session=;'))
+      assert.ok(cookies[0]?.includes('Max-Age=0'))
+      assert.equal(sessionStorage.getItem('ingress_session'), null)
+    })
   })
 
   void describe('untrusted values in rendered HTML', () => {
