@@ -2,6 +2,7 @@ import {
   type HassPanelInfo,
   cleanTarget,
   extractAddonSlug,
+  hasDotSegment,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
@@ -866,6 +867,15 @@ class DynamicIngressCard extends BaseElement {
         if (!info?.ingress_url) {
           this._showError(
             `No Ingress endpoint available for addon '${addonMatch.addonSlug}'. Ensure the addon is installed and started.`,
+          )
+          return
+        }
+
+        // A `..` segment would let the browser reach another add-on's
+        // endpoint with the session created for this one.
+        if (hasDotSegment(addonMatch.subpath)) {
+          this._showError(
+            'The path after the add-on must not contain "." or ".." segments.',
           )
           return
         }

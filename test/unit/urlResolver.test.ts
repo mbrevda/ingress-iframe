@@ -3,6 +3,7 @@ import {describe, it} from 'node:test'
 import {
   cleanTarget,
   extractAddonSlug,
+  hasDotSegment,
   isMixedContentUrl,
   isSafeFrameUrl,
   isTemplate,
@@ -11,6 +12,27 @@ import {
   safeCssValue,
   stripOrigin,
 } from '#src/urlResolver.ts'
+
+/**
+ * Runs the callback with `location` set to the given URL, as in a browser
+ * page, and restores the previous value afterward.
+ */
+function withLocation<T>(href: string, callback: () => T): T {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: new URL(href),
+  })
+  try {
+    return callback()
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(globalThis, 'location', descriptor)
+    } else {
+      Reflect.deleteProperty(globalThis, 'location')
+    }
+  }
+}
 
 void describe('urlResolver', () => {
   void describe('isTemplate', () => {
@@ -68,6 +90,55 @@ void describe('urlResolver', () => {
 
     void it('leaves external URLs intact when location is not defined', () => {
       assert.equal(stripOrigin('https://google.com'), 'https://google.com')
+    })
+
+    void it('strips the origin of a same-origin URL', () => {
+      withLocation('https://ha.example/lovelace/0', () => {
+        assert.equal(
+          stripOrigin('https://ha.example/a0d7b954_nodered/ui?x=1#top'),
+          '/a0d7b954_nodered/ui?x=1#top',
+        )
+      })
+    })
+
+    void it('keeps an absolute URL whose path starts with // absolute', () => {
+      // Stripping the origin would turn this into //attacker.example/path,
+      // a reference to another host.
+      withLocation('https://ha.example/', () => {
+        const target = 'https://ha.example//attacker.example/path?token=1'
+        assert.equal(stripOrigin(target), target)
+      })
+    })
+
+    void it('keeps URLs with another scheme, port, or host intact', () => {
+      withLocation('https://ha.example/', () => {
+        for (const target of [
+          'http://ha.example/a0d7b954_nodered',
+          'https://ha.example:8443/a0d7b954_nodered',
+          'https://ha.example.attacker.example/a0d7b954_nodered',
+          'https://attacker.example/ha.example/a0d7b954_nodered',
+        ]) {
+          assert.equal(stripOrigin(target), target)
+        }
+      })
+    })
+  })
+
+  void describe('hasDotSegment', () => {
+    void it('detects . and .. segments, including encoded forms', () => {
+      assert.equal(hasDotSegment('/../states'), true)
+      assert.equal(hasDotSegment('/ui/./x'), true)
+      assert.equal(hasDotSegment('/%2e%2e/states'), true)
+      assert.equal(hasDotSegment('/.%2E/states'), true)
+      assert.equal(hasDotSegment(String.raw`\..\states`), true)
+    })
+
+    void it('ignores dots inside names and query strings', () => {
+      assert.equal(hasDotSegment(''), false)
+      assert.equal(hasDotSegment('/ui/file.js'), false)
+      assert.equal(hasDotSegment('/ui/..config'), false)
+      assert.equal(hasDotSegment('/ui/?next=../x'), false)
+      assert.equal(hasDotSegment('/ui/#../x'), false)
     })
   })
 
